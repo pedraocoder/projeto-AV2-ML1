@@ -1,0 +1,282 @@
+"""Dashboard do OvoCast Recife.
+
+Lê os resultados versionados em data/processed (funciona mesmo sem o MLflow no ar) e, quando o
+servidor do MLflow responde, lista os experimentos e as execuções registradas.
+
+    streamlit run app/dashboard.py
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src import config  # noqa: E402
+
+AZUL, LARANJA, VERDE, AMARELO = "#2a78d6", "#eb6834", "#1baf7a", "#eda100"
+CINZA, GRADE, TEXTO_2 = "#52514e", "#e1e0d9", "#52514e"
+NOMES = {"knn": "KNN", "arvore": "Árvore de Decisão", "random_forest": "Random Forest", "adaboost": "AdaBoost",
+         "xgboost": "XGBoost", "sarimax": "SARIMAX", "referencia_persistencia": "Persistência (IDO anterior)",
+         "referencia_media_treino": "Média de 2024", "referencia_sazonal": "Mesmo ciclo do ano anterior"}
+CONJ = {"clima": "Só clima", "clima_ido": "Clima + IDO anterior", "clima_ido_var": "Clima + IDO anterior (prevê variação)",
+        "ido_lag1": "—", "-": "—"}
+NIVEIS = {"cidade": "Série da cidade", "painel": "Painel dos 8 distritos"}
+
+st.set_page_config(page_title="OvoCast Recife", page_icon="🦟", layout="wide")
+
+
+def fmt(x, casas=1):
+    return "—" if pd.isna(x) else f"{x:,.{casas}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def layout(fig: go.Figure, titulo: str = "", altura: int = 380) -> go.Figure:
+    fig.update_layout(title=dict(text=titulo, x=0, font=dict(size=15)), height=altura, plot_bgcolor="#fcfcfb",
+                      paper_bgcolor="#fcfcfb", margin=dict(l=10, r=10, t=50 if titulo else 20, b=10),
+                      hovermode="x unified", legend=dict(orientation="h", yanchor="bottom", y=1.0, x=1, xanchor="right"),
+                      font=dict(color="#0b0b0b"))
+    fig.update_xaxes(showgrid=False, linecolor="#c3c2b7")
+    fig.update_yaxes(gridcolor=GRADE, zeroline=False)
+    return fig
+
+
+@st.cache_data
+def carregar():
+    P = config.PROCESSADOS
+    ler = lambda n, **kw: pd.read_csv(P / n, **kw) if (P / n).exists() else None
+    return {
+        "cidade": ler("base_cidade.csv", parse_dates=["data"]),
+        "ds": ler("base_ds.csv", parse_dates=["data"]),
+        "res": ler("resultados_holdout.csv"),
+        "prev": ler("previsoes_holdout.csv", parse_dates=["data"]),
+        "lodo": ler("resultados_lodo.csv"),
+        "p26": ler("previsao_2026.csv", parse_dates=["data"]),
+        "campeao": ler("campeao.csv"),
+        "corr": ler("correlacao_defasada.csv"),
+        "qualidade": ler("ovt_qualidade.csv"),
+    }
+
+
+D = carregar()
+camp = D["campeao"].iloc[0] if D["campeao"] is not None else None
+
+st.sidebar.title("OvoCast Recife")
+st.sidebar.caption("Previsão do IDO de *Aedes aegypti* a partir das ovitrampas da GEVACZ e do clima")
+pagina = st.sidebar.radio("Página", ["Visão geral", "Comparação de modelos", "Previsões", "Clima e defasagens",
+                                     "Distritos", "MLflow"])
+st.sidebar.divider()
+st.sidebar.caption("Dados: GEVACZ/Prefeitura do Recife (ovitrampas 2024–2026), APAC (chuva) e Open-Meteo "
+                   "(temperatura e umidade). Método: Steindorf et al. (2025), Parasites & Vectors 18:109.")
+
+
+# ------------------------------------------------------------------ visão geral
+if pagina == "Visão geral":
+    st.header("Infestação por *Aedes aegypti* no Recife")
+    c = D["cidade"]
+    ult = c.sort_values("t").iloc[-1]
+    ant = c.sort_values("t").iloc[-2]
+    res = D["res"]
+    pers = res[(res.nivel == "cidade") & (res.modelo == "referencia_persistencia")].iloc[0]
+    col = st.columns(4)
+    col[0].metric(f"IDO no último ciclo ({ult.data:%d/%m/%Y})", fmt(ult.ido), f"{fmt(ult.ido - ant.ido)} vs ciclo anterior",
+                  delta_color="inverse")
+    col[1].metric("IPO no último ciclo", f"{fmt(100 * ult.ipo)}%", help="Proporção de palhetas com pelo menos um ovo")
+    if camp is not None:
+        col[2].metric("Melhor modelo (teste 2025)", f"{NOMES.get(camp.modelo, camp.modelo)}",
+                      f"{CONJ.get(camp.conjunto, camp.conjunto)} · {NIVEIS.get(camp.nivel, camp.nivel)}", delta_color="off")
+        mae_c = camp.mae_teste_cidade if pd.notna(camp.get("mae_teste_cidade")) else camp.mae_teste
+        col[3].metric("MAE do melhor modelo em 2025", f"{fmt(mae_c)} ovos/palheta",
+                      f"{fmt(mae_c - pers.mae_teste)} vs persistência", delta_color="inverse")
+
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=c.data, y=c.ido, name="IDO observado", mode="lines+markers",
+                             line=dict(color=CINZA, width=1.8), marker=dict(size=5)))
+    p26 = D["p26"]
+    if p26 is not None and camp is not None:
+        m = p26[p26.modelo == camp.modelo]
+        if (m.nivel == "painel").any():
+            m = (m.assign(r=m.recursivo * m.n_lidas, u=m.um_passo * m.n_lidas)
+                 .groupby(["t", "data", "clima_fonte"], as_index=False)
+                 .agg(r=("r", "sum"), u=("u", lambda s: s.sum(min_count=1)), n=("n_lidas", "sum")))
+            m = m.assign(recursivo=m.r / m.n, um_passo=m.u / m.n)
+        fig.add_trace(go.Scatter(x=m.data, y=m.recursivo, name="Previsão 2026 (ano inteiro, sem ver 2026)",
+                                 line=dict(color=LARANJA, width=2, dash="dash")))
+        fig.add_trace(go.Scatter(x=m.data, y=m.um_passo, name="Previsão 2026 (quinzena seguinte)",
+                                 line=dict(color=AZUL, width=2)))
+        clim = m[m.clima_fonte == "climatologia"]
+        if len(clim):
+            fig.add_vrect(x0=clim.data.min(), x1=clim.data.max(), fillcolor=GRADE, opacity=0.5, line_width=0,
+                          annotation_text="clima = média 2024–25", annotation_position="top left")
+    st.plotly_chart(layout(fig, "IDO por ciclo de 15 dias e previsão de 2026", 430), width="stretch")
+    st.caption("IDO = média de ovos por palheta lida. A previsão de 2026 usa o modelo campeão retreinado com 2024 e "
+               "2025. 'Quinzena seguinte' recebe o IDO observado do ciclo anterior; 'ano inteiro' usa a própria "
+               "previsão como ciclo anterior, sem ver nenhuma palheta de 2026.")
+
+# ------------------------------------------------------------------ modelos
+elif pagina == "Comparação de modelos":
+    st.header("Comparação de modelos — treino em 2024, teste em 2025")
+    res = D["res"].copy()
+    nivel = st.radio("Nível", list(NIVEIS), format_func=NIVEIS.get, horizontal=True)
+    r = res[res.nivel == nivel].copy()
+    r["mae_cmp"] = r["mae_teste_cidade"].fillna(r["mae_teste"]) if "mae_teste_cidade" in r else r["mae_teste"]
+    pers = r[r.modelo == "referencia_persistencia"]["mae_cmp"].iloc[0]
+    ml = r[~r.modelo.str.startswith("referencia")]
+
+    fig = go.Figure()
+    for conj, cor in zip(["clima", "clima_ido", "clima_ido_var"], [AZUL, LARANJA, VERDE]):
+        s = ml[ml.conjunto == conj]
+        fig.add_trace(go.Bar(x=[NOMES[m] for m in s.modelo], y=s.mae_cmp, name=CONJ[conj], marker_color=cor,
+                             hovertemplate="%{x}<br>MAE %{y:.1f}<extra>" + CONJ[conj] + "</extra>"))
+    fig.add_hline(y=pers, line_dash="dot", line_color=CINZA,
+                  annotation_text=f"persistência: {fmt(pers)}", annotation_position="top right")
+    fig.update_layout(barmode="group", bargap=0.25, bargroupgap=0.05)
+    st.plotly_chart(layout(fig, "MAE no teste (ovos por palheta, nível da cidade) — quanto menor, melhor", 420),
+                    width="stretch")
+    st.caption("A linha pontilhada é a referência mais simples: repetir o IDO do ciclo anterior. Um modelo só "
+               "agrega valor se ficar abaixo dela." + (" No painel, as previsões por distrito são agregadas para a "
+                                                        "cidade (média ponderada pelas palhetas lidas)." if nivel == "painel" else ""))
+
+    tab = r[["modelo", "conjunto", "mae_treino", "mae_cv", "mae_teste", "rmse_teste", "r2_teste", "vies_teste"]
+            + (["mae_teste_cidade"] if nivel == "painel" else [])].copy()
+    tab["modelo"] = tab.modelo.map(NOMES)
+    tab["conjunto"] = tab.conjunto.map(CONJ)
+    tab = tab.rename(columns={"modelo": "Modelo", "conjunto": "Variáveis", "mae_treino": "MAE treino",
+                              "mae_cv": "MAE validação cruzada", "mae_teste": "MAE teste", "rmse_teste": "RMSE teste",
+                              "r2_teste": "R² teste", "vies_teste": "Viés teste", "mae_teste_cidade": "MAE teste (cidade)"})
+    st.dataframe(tab.sort_values("MAE teste").style.format(precision=2), width="stretch", hide_index=True)
+    st.caption("Viés negativo = o modelo previu abaixo do observado. 2025 teve IDO médio de 224 contra 195 em 2024.")
+
+    if nivel == "painel" and D["lodo"] is not None:
+        st.subheader("Leave-one-DS-out: o modelo funciona num distrito que nunca viu?")
+        lo = D["lodo"].copy()
+        cols_ds = [c for c in lo.columns if c.startswith("mae_ds_")]
+        z = lo[cols_ds].values
+        rot = [f"{NOMES[m]} · {CONJ[c]}" for m, c in zip(lo.modelo, lo.conjunto)]
+        fig = go.Figure(go.Heatmap(z=z, x=[c.replace("mae_ds_", "DS ") for c in cols_ds], y=rot,
+                                   colorscale=[[0, "#cde2fb"], [0.5, "#3987e5"], [1, "#0d366b"]],
+                                   text=np.round(z, 0), texttemplate="%{text}", colorbar=dict(title="MAE"),
+                                   hovertemplate="%{y}<br>%{x}: MAE %{z:.1f}<extra></extra>"))
+        st.plotly_chart(layout(fig, "MAE por distrito deixado de fora (treino: 7 distritos em 2024; teste: o 8º em 2025)",
+                               460), width="stretch")
+
+# ------------------------------------------------------------------ previsões
+elif pagina == "Previsões":
+    st.header("Observado × previsto")
+    prev, res = D["prev"], D["res"]
+    c1, c2, c3 = st.columns(3)
+    nivel = c1.selectbox("Nível", list(NIVEIS), format_func=NIVEIS.get)
+    opcoes = res[res.nivel == nivel]
+    modelo = c2.selectbox("Modelo", opcoes.modelo.unique(), format_func=NOMES.get)
+    conjunto = c3.selectbox("Variáveis", opcoes[opcoes.modelo == modelo].conjunto.unique(), format_func=CONJ.get)
+    p = prev[(prev.nivel == nivel) & (prev.modelo == modelo) & (prev.conjunto == conjunto)]
+    if nivel == "painel":
+        ds = st.selectbox("Distrito sanitário", ["Cidade (agregado)"] + [f"DS {d}" for d in sorted(p.ds.unique())])
+        if ds.startswith("DS"):
+            p = p[p.ds == ds.replace("DS ", "")]
+        else:
+            p = (p.assign(o=p.observado * p.n_lidas, pr=p.previsto * p.n_lidas)
+                 .groupby(["t", "data", "conjunto_dados"], as_index=False).agg(o=("o", "sum"), pr=("pr", "sum"), n=("n_lidas", "sum")))
+            p = p.assign(observado=p.o / p.n, previsto=p.pr / p.n)
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=p.data, y=p.observado, name="observado", mode="lines+markers",
+                             line=dict(color=CINZA, width=1.6), marker=dict(size=5)))
+    for nome, cor, traco in [("treino", AZUL, "solid"), ("teste", LARANJA, "dash")]:
+        s = p[p.conjunto_dados == nome]
+        fig.add_trace(go.Scatter(x=s.data, y=s.previsto, name=f"previsto ({nome})", line=dict(color=cor, width=2, dash=traco)))
+    st.plotly_chart(layout(fig, f"{NOMES[modelo]} · {CONJ[conjunto]}", 420), width="stretch")
+    te = p[p.conjunto_dados == "teste"]
+    erro = te.previsto - te.observado
+    c = st.columns(3)
+    c[0].metric("MAE no teste", fmt(np.mean(np.abs(erro))))
+    c[1].metric("Viés no teste", fmt(np.mean(erro)), help="Negativo = previu abaixo do observado")
+    c[2].metric("Maior erro absoluto", fmt(np.max(np.abs(erro))))
+
+    if D["p26"] is not None:
+        st.subheader("Previsão de 2026 (modelos retreinados com 2024–2025)")
+        p26 = D["p26"]
+        mod26 = st.selectbox("Modelo para 2026", p26.modelo.unique(), format_func=NOMES.get,
+                             index=list(p26.modelo.unique()).index(camp.modelo) if camp is not None else 0)
+        m = p26[p26.modelo == mod26]
+        if (m.nivel == "painel").any():
+            m = (m.assign(r=m.recursivo * m.n_lidas, u=m.um_passo * m.n_lidas, o=m.observado * m.n_lidas)
+                 .groupby(["t", "data"], as_index=False)
+                 .agg(r=("r", "sum"), u=("u", lambda s: s.sum(min_count=1)), o=("o", lambda s: s.sum(min_count=1)),
+                      n=("n_lidas", "sum")))
+            m = m.assign(recursivo=m.r / m.n, um_passo=m.u / m.n, observado=m.o / m.n)
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=m.data, y=m.observado, name="observado", mode="lines+markers", line=dict(color=CINZA)))
+        fig.add_trace(go.Scatter(x=m.data, y=m.um_passo, name="quinzena seguinte", line=dict(color=AZUL)))
+        fig.add_trace(go.Scatter(x=m.data, y=m.recursivo, name="ano inteiro", line=dict(color=LARANJA, dash="dash")))
+        st.plotly_chart(layout(fig, "", 360), width="stretch")
+
+# ------------------------------------------------------------------ clima
+elif pagina == "Clima e defasagens":
+    st.header("Clima e defasagens")
+    corr = D["corr"]
+    per = st.radio("Período", ["treino_2024", "2024_2026"], horizontal=True,
+                   format_func={"treino_2024": "Só 2024 (usado para escolher)", "2024_2026": "2024 a 2026"}.get)
+    s = corr[corr.periodo == per]
+    fig = go.Figure()
+    for v, rot, cor in [("chuva_mm", "Chuva", VERDE), ("ur_media", "Umidade", LARANJA), ("temp_media", "Temperatura média", AZUL)]:
+        x = s[s.variavel == v]
+        fig.add_trace(go.Scatter(x=x.lag, y=x.rho, name=rot, mode="lines+markers", line=dict(color=cor),
+                                 customdata=x.p_valor, hovertemplate=rot + ": ρ %{y:.2f} (p %{customdata:.3f})<extra></extra>"))
+    fig.add_hline(y=0, line_color="#c3c2b7")
+    fig.update_xaxes(title="defasagem (ciclos de 15 dias)", tickmode="linear")
+    fig.update_yaxes(title="ρ de Spearman com o IDO")
+    st.plotly_chart(layout(fig, "Correlação entre o IDO e o clima de k ciclos antes", 400), width="stretch")
+    st.caption("A chuva tem efeito positivo com 15 a 30 dias de atraso; a temperatura só aparece depois de 60 a 75 dias. "
+               "No País Basco (artigo), a temperatura era o principal preditor e a chuva tinha efeito negativo.")
+    c = D["cidade"]
+    var = st.selectbox("Variável", ["chuva_mm_lag0", "temp_media_lag0", "ur_media_lag0"],
+                       format_func={"chuva_mm_lag0": "Chuva em 15 dias (mm)", "temp_media_lag0": "Temperatura média (°C)",
+                                    "ur_media_lag0": "Umidade relativa (%)"}.get)
+    fig = go.Figure(go.Bar(x=c.data, y=c[var], marker_color=AZUL)) if var.startswith("chuva") else \
+        go.Figure(go.Scatter(x=c.data, y=c[var], line=dict(color=AZUL)))
+    st.plotly_chart(layout(fig, "", 300), width="stretch")
+
+# ------------------------------------------------------------------ distritos
+elif pagina == "Distritos":
+    st.header("IDO por distrito sanitário")
+    ds = D["ds"]
+    mapa = ds.pivot_table(index="ds", columns="data", values="ido").reindex(["I", "II", "III", "IV", "V", "VI", "VII", "VIII"])
+    fig = go.Figure(go.Heatmap(z=mapa.values, x=mapa.columns, y=[f"DS {d}" for d in mapa.index],
+                               colorscale=[[0, "#cde2fb"], [0.5, "#3987e5"], [1, "#0d366b"]], colorbar=dict(title="IDO"),
+                               hovertemplate="%{y} · %{x|%d/%m/%Y}<br>IDO %{z:.0f}<extra></extra>"))
+    st.plotly_chart(layout(fig, "Os distritos sobem e descem juntos; o DS II é o mais infestado", 380), width="stretch")
+    escolha = st.multiselect("Comparar distritos", [f"DS {d}" for d in mapa.index], default=["DS II", "DS I"])
+    fig = go.Figure()
+    for d, cor in zip(escolha, [AZUL, LARANJA, VERDE, AMARELO, "#e87ba4", "#008300", "#6250d6", "#e34948"]):
+        s = ds[ds.ds == d.replace("DS ", "")]
+        fig.add_trace(go.Scatter(x=s.data, y=s.ido, name=d, line=dict(color=cor)))
+    st.plotly_chart(layout(fig, "", 340), width="stretch")
+    st.dataframe(ds.groupby("ds").agg(IDO_medio=("ido", "mean"), IDO_mediano=("ido", "median"), IPO_medio=("ipo", "mean"),
+                                      palhetas_por_ciclo=("n_lidas", "mean")).round(2), width="stretch")
+
+# ------------------------------------------------------------------ mlflow
+elif pagina == "MLflow":
+    st.header("Experimentos no MLflow")
+    url_ui = os.environ.get("MLFLOW_UI_URL", "http://localhost:5000")
+    st.markdown(f"Interface completa do MLflow: [{url_ui}]({url_ui})")
+    try:
+        import mlflow
+        mlflow.set_tracking_uri(os.environ.get("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000"))
+        cli = mlflow.MlflowClient()
+        exps = [e for e in cli.search_experiments() if e.name != "Default"]
+        exp = st.selectbox("Experimento", exps, format_func=lambda e: e.name)
+        runs = mlflow.search_runs(experiment_ids=[exp.experiment_id])
+        cols = [c for c in runs.columns if c.startswith(("tags.modelo", "tags.conjunto", "tags.nivel", "metrics.mae", "metrics.r2"))]
+        st.dataframe(runs[["run_id", "tags.mlflow.runName"] + cols].rename(columns=lambda c: c.split(".", 1)[-1]),
+                     width="stretch", hide_index=True)
+        versoes = cli.search_model_versions("name='ovocast-ido'")
+        if versoes:
+            st.subheader("Modelo registrado: ovocast-ido")
+            st.dataframe(pd.DataFrame([{"versão": v.version, "aliases": ", ".join(v.aliases), "descrição": v.description,
+                                        "run": v.run_id} for v in versoes]), width="stretch", hide_index=True)
+    except Exception as erro:  # o dashboard continua útil sem o servidor
+        st.info(f"Servidor do MLflow indisponível ({type(erro).__name__}). Rode `docker compose up` para ativá-lo.")

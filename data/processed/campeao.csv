@@ -1,0 +1,2 @@
+nivel,modelo,conjunto,run_id,mae_treino,rmse_treino,r2_treino,mape_treino,vies_treino,mae_teste,rmse_teste,r2_teste,mape_teste,vies_teste,mae_cv,mae_teste_cidade,rmse_teste_cidade,r2_teste_cidade,mape_teste_cidade,vies_teste_cidade,mae_cidade
+cidade,knn,clima_ido_var,21f3aa9c69e34db98ad648727709e12e,0.0,0.0,1.0,0.0,0.0,30.28381378790696,39.513971425090126,0.3388651760524065,12.364944080110536,-12.128334170514298,22.797687677040983,,,,,,30.28381378790696

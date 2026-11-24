@@ -1,0 +1,37 @@
+artifact_path: mlflow-artifacts:/1/models/m-0b2b03c3e7ff431598ee6290a4c5f8a6/artifacts
+flavors:
+  python_function:
+    env:
+      conda: conda.yaml
+      virtualenv: python_env.yaml
+    loader_module: mlflow.sklearn
+    model_path: model.pkl
+    predict_fn: predict
+    python_version: 3.13.18
+  sklearn:
+    code: null
+    pickled_model: model.pkl
+    serialization_format: cloudpickle
+    sklearn_version: 1.9.1
+    skops_trusted_types: null
+is_signature_from_type_hint: false
+mlflow_version: 3.18.0
+model_id: m-0b2b03c3e7ff431598ee6290a4c5f8a6
+model_size_bytes: 1646454
+model_uuid: m-0b2b03c3e7ff431598ee6290a4c5f8a6
+prompts: null
+run_id: 53bf5a6c1a314e8d96aaecf247d61dd8
+saved_input_example_info:
+  artifact_path: input_example.json
+  pandas_orient: split
+  serving_input_path: serving_input_example.json
+  type: dataframe
+signature:
+  inputs: '[{"type": "double", "name": "chuva_mm_lag2", "required": true}, {"type":
+    "double", "name": "temp_media_lag4", "required": true}, {"type": "double", "name":
+    "ur_media_lag0", "required": true}, {"type": "double", "name": "ido_lag1", "required":
+    true}]'
+  outputs: '[{"type": "double", "required": true}]'
+  params: null
+type_hint_from_example: false
+utc_time_created: '2026-11-24 20:43:45.462831'

@@ -1,0 +1,12 @@
+.git
+.venv
+venv
+__pycache__
+*.pyc
+.ipynb_checkpoints
+mlruns
+mlartifacts
+notebooks
+reports
+data/raw/*
+data/interim/*

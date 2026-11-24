@@ -1,0 +1,53 @@
+# Uso:
+#   docker compose up --build              -> MLflow (localhost:5000) e dashboard (localhost:8501)
+#   docker compose run --rm treino         -> refaz pipeline, treino e previsão, registrando no MLflow
+services:
+  mlflow:
+    build: .
+    image: ovocast-recife
+    command: >
+      mlflow server
+      --backend-store-uri sqlite:////app/mlruns/mlflow.db
+      --artifacts-destination /app/mlruns/artifacts
+      --host 0.0.0.0 --port 5000
+      --allowed-hosts "mlflow:5000,localhost:5000,127.0.0.1:5000,mlflow,localhost"
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./mlruns:/app/mlruns
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  app:
+    build: .
+    image: ovocast-recife
+    command: streamlit run app/dashboard.py --server.port=8501 --server.address=0.0.0.0
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_UI_URL: http://localhost:5000
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      mlflow:
+        condition: service_healthy
+
+  treino:
+    build: .
+    image: ovocast-recife
+    profiles: ["treino"]
+    command: sh -c "python -m src.pipeline && python -m src.treino && python -m src.previsao"
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      GEVACZ_DIR: /app/data/raw/gevacz
+    volumes:
+      - ./data:/app/data
+      - ./reports:/app/reports
+    depends_on:
+      mlflow:
+        condition: service_healthy

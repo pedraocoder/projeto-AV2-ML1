@@ -5,9 +5,7 @@ data/raw/*
 data/interim/*
 !data/interim/.gitkeep
 
-# MLflow: só a estrutura vai para o Git; as execuções ficam locais
-mlruns/*
-!mlruns/.gitkeep
+# MLflow: as execuções (mlruns/) vão para o Git, para o professor abrir sem retreinar
 mlartifacts/
 
 # Python

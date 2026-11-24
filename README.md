@@ -40,20 +40,44 @@ data/
   interim/         leituras por armadilha e coordenadas (fora do Git)
   processed/       séries por ciclo, base com defasagens, correlações
 notebooks/
-  01_eda.ipynb     análise exploratória
+  01_eda.ipynb         análise exploratória
+  02_modelagem.ipynb   resultados dos modelos, validação e previsão de 2026
 src/
   ingestao_ovt.py  leitura, correção de datas, classificação e agregação das ovitrampas
   geo.py           coordenadas das armadilhas e das EDLs, distância à EDL mais próxima
   ingestao_clima.py  clima diário (APAC + Open-Meteo)
   features.py      junção por ciclo, defasagens e seleção de defasagens por Spearman
   pipeline.py      orquestra as etapas
+  modelagem.py     modelos, espaços de busca, validação temporal e métricas
+  treino.py        holdout 2024→2025, busca de hiperparâmetros e leave-one-DS-out, tudo no MLflow
+  previsao.py      retreino em 2024–2025 e previsão de 2026
   estilo.py        estilo único dos gráficos
-app/               dashboard (em construção)
-mlruns/            rastreamento do MLflow (em construção)
+app/dashboard.py   dashboard em Streamlit
+mlruns/            banco e artefatos do MLflow (versionados, para abrir sem retreinar)
 reports/figures/   figuras usadas no relatório
+Dockerfile, docker-compose.yml
 ```
 
 ## Como executar
+
+### Com Docker (recomendado)
+
+```bash
+docker compose up --build
+```
+
+- MLflow: http://localhost:5000 (experimentos e modelo registrado `ovocast-ido`)
+- Dashboard: http://localhost:8501
+
+Para refazer todo o processamento e o treino dentro do contêiner (registrando novas execuções no MLflow):
+
+```bash
+docker compose run --rm treino
+```
+
+Sem as planilhas da GEVACZ em `data/raw/gevacz`, o treino usa as séries agregadas versionadas.
+
+### Sem Docker
 
 ```bash
 python -m venv .venv
@@ -61,12 +85,17 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
 python -m src.pipeline             # ovt -> geo -> clima -> features
-python -m src.pipeline clima features   # só algumas etapas
-jupyter notebook notebooks/01_eda.ipynb
+mlflow server --backend-store-uri sqlite:///mlruns/mlflow.db --artifacts-destination mlruns/artifacts --port 5000
+python -m src.treino               # em outro terminal
+python -m src.previsao
+streamlit run app/dashboard.py
+
+pip install -r requirements-notebooks.txt
+jupyter notebook notebooks/
 ```
 
 Sem as planilhas da GEVACZ, as etapas `ovt` e `geo` são puladas e o pipeline usa as séries agregadas
-de `data/processed/`. A execução com Docker será documentada quando o contêiner estiver pronto.
+de `data/processed/`.
 
 ## Decisões de preparação
 
@@ -78,3 +107,38 @@ de `data/processed/`. A execução com Docker será documentada quando o contêi
 | Média móvel centrada no alvo | winsorização das palhetas no P99,5 de cada ano | a média centrada usa ciclos futuros e vaza informação do teste |
 | Defasagem de maior \|ρ\| de Spearman | mesma regra, escolhida só com o período de treino (2024) | evita que o teste influencie a seleção |
 | Estações da Euskalmet | chuva da APAC; temperatura e umidade do Open-Meteo | o portal do INMET estava em manutenção |
+
+## Modelagem e validação
+
+- **Modelos:** KNN, Árvore de Decisão, Random Forest, AdaBoost e XGBoost (disciplina) + SARIMAX (modelo extra, do artigo).
+- **Variáveis:** só clima; clima + IDO do ciclo anterior (as duas versões do artigo); e clima + IDO anterior
+  prevendo a **variação** do IDO (extensão deste trabalho).
+- **Validação:** holdout temporal (treino 2024, teste 2025 inteiro); validação cruzada em janela crescente
+  dentro do treino com Grid Search (KNN, Árvore) e Random Search (RF, AdaBoost, XGBoost); leave-one-DS-out
+  (treina em 7 distritos, testa no 8º) no lugar do LOO clássico, que vazaria o futuro numa série temporal.
+- **Referências:** persistência (IDO do ciclo anterior), média do treino e mesmo ciclo do ano anterior.
+
+### MLflow
+
+| Experimento | Conteúdo |
+|---|---|
+| `holdout-2025-cidade` | 20 execuções: 5 modelos × 3 conjuntos, SARIMAX × 2, 3 referências |
+| `holdout-2025-painel-ds` | o mesmo no painel dos 8 distritos |
+| `leave-one-ds-out` | 15 execuções com o MAE de cada distrito deixado de fora |
+| `previsao-2026` | modelos retreinados em 2024–2025 e previsão de 2026 |
+
+Cada execução registra hiperparâmetros, variáveis, métricas de treino, validação cruzada e teste, as previsões
+(CSV) e o modelo. O campeão está no Model Registry como `ovocast-ido`: alias `campeao` (treino em 2024) e
+`producao` (o mesmo modelo retreinado com 2024–2025).
+
+### Resultados (MAE no teste de 2025, ovos por palheta, série da cidade)
+
+| Configuração | Melhor modelo | MAE |
+|---|---|---|
+| Persistência (referência) | — | 32,6 |
+| Só clima | SARIMAX | 37,2 |
+| Clima + IDO anterior | KNN | 38,9 |
+| Clima + IDO anterior, prevendo a variação | **KNN** | **30,3** |
+
+Prevendo a quinzena seguinte em 2026 (12 ciclos observados), o campeão erra 25,0 contra 32,3 da persistência.
+Os detalhes e a comparação com o artigo estão em `notebooks/02_modelagem.ipynb`.
