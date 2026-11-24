@@ -1,0 +1,24 @@
+# Dados brutos e por armadilha da GEVACZ: nunca vão para o Git
+# (planilhas com endereço e coordenada de imóveis particulares).
+data/raw/*
+!data/raw/.gitkeep
+data/interim/*
+!data/interim/.gitkeep
+
+# MLflow: só a estrutura vai para o Git; as execuções ficam locais
+mlruns/*
+!mlruns/.gitkeep
+mlartifacts/
+
+# Python
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.venv/
+venv/
+.env
+
+# Sistema
+.DS_Store
+Thumbs.db
+~$*
