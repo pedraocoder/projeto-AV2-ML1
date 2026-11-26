@@ -8,7 +8,8 @@ O projeto reproduz o método de Steindorf et al. (2025) com os dados do Recife.
 - **Integrantes:**
   - Pedro Soares Pereira ([@pedraocoder](https://github.com/pedraocoder))
   - Thiago Alves ([@thiago1187](https://github.com/thiago1187))
-- **Google Sites:** _(link a incluir)_
+- **Google Sites:** _(link a incluir, se a disciplina pedir)_
+- **Relatório:** `reports/relatorio/main.pdf` (formato SBC; fonte LaTeX na mesma pasta)
 
 ## O problema
 
@@ -44,6 +45,7 @@ data/
 notebooks/
   01_eda.ipynb         análise exploratória
   02_modelagem.ipynb   resultados dos modelos, validação e previsão de 2026
+  03_edl.ipynb         extensão: estações disseminadoras de larvicida
 src/
   ingestao_ovt.py  leitura, correção de datas, classificação e agregação das ovitrampas
   geo.py           coordenadas das armadilhas e das EDLs, distância à EDL mais próxima
@@ -53,10 +55,12 @@ src/
   modelagem.py     modelos, espaços de busca, validação temporal e métricas
   treino.py        holdout 2024→2025, busca de hiperparâmetros e leave-one-DS-out, tudo no MLflow
   previsao.py      retreino em 2024–2025 e previsão de 2026
+  edl.py           extensão das EDLs no nível da armadilha (corte, previsão, antes e depois)
   estilo.py        estilo único dos gráficos
 app/dashboard.py   dashboard em Streamlit
 mlruns/            banco e artefatos do MLflow (versionados, para abrir sem retreinar)
 reports/figures/   figuras usadas no relatório
+reports/relatorio/ relatório em LaTeX (template SBC) e PDF
 Dockerfile, docker-compose.yml
 ```
 
@@ -77,7 +81,8 @@ Para refazer todo o processamento e o treino dentro do contêiner (registrando n
 docker compose run --rm treino
 ```
 
-Sem as planilhas da GEVACZ em `data/raw/gevacz`, o treino usa as séries agregadas versionadas.
+Sem as planilhas da GEVACZ em `data/raw/gevacz`, o treino usa as séries agregadas versionadas. A extensão das
+EDLs (`src.edl`) trabalha no nível da armadilha e só roda com as planilhas.
 
 ### Sem Docker
 
@@ -90,6 +95,7 @@ python -m src.pipeline             # ovt -> geo -> clima -> features
 mlflow server --backend-store-uri sqlite:///mlruns/mlflow.db --artifacts-destination mlruns/artifacts --port 5000
 python -m src.treino               # em outro terminal
 python -m src.previsao
+python -m src.edl                  # precisa de data/interim (gerado a partir das planilhas da GEVACZ)
 streamlit run app/dashboard.py
 
 pip install -r requirements-notebooks.txt
@@ -128,9 +134,12 @@ de `data/processed/`.
 | `holdout-2025-painel-ds` | o mesmo no painel dos 8 distritos |
 | `leave-one-ds-out` | 15 execuções com o MAE de cada distrito deixado de fora |
 | `previsao-2026` | modelos retreinados em 2024–2025 e previsão de 2026 |
+| `edl-corte-transversal` | contagem relativa ao bairro por faixa de distância à EDL |
+| `edl-previsao-armadilha` | 14 execuções: previsão por armadilha com e sem as variáveis de EDL, mais 2 referências |
+| `edl-antes-depois` | diferença em diferenças da instalação de abril de 2024 no DS VI (raios de 500 e 300 m) |
 
 Cada execução registra hiperparâmetros, variáveis, métricas de treino, validação cruzada e teste, as previsões
-(CSV) e o modelo. O campeão está no Model Registry como `ovocast-ido`: alias `campeao` (treino em 2024) e
+(CSV) e o modelo (as execuções das EDLs não salvam o modelo, que guardaria dados de armadilha). O campeão está no Model Registry como `ovocast-ido`: alias `campeao` (treino em 2024) e
 `producao` (o mesmo modelo retreinado com 2024–2025).
 
 ### Resultados (MAE no teste de 2025, ovos por palheta, série da cidade)
@@ -144,3 +153,20 @@ Cada execução registra hiperparâmetros, variáveis, métricas de treino, vali
 
 Prevendo a quinzena seguinte em 2026 (12 ciclos observados), o campeão erra 25,0 contra 32,3 da persistência.
 Os detalhes e a comparação com o artigo estão em `notebooks/02_modelagem.ipynb`.
+
+## Extensão: estações disseminadoras de larvicida (EDL)
+
+A EDL é um pote com piriproxifeno num ponto estratégico; a fêmea que pousa nele leva o larvicida para os
+criadouros vizinhos. Só 187 dos 351 pontos com EDL têm coordenada, e só uma instalação (DS VI, 9 e 10/04/2024,
+4 pontos, 31 EDLs) tem data e coordenada.
+
+| Pergunta | Resultado |
+|---|---|
+| Armadilhas perto de EDL têm menos ovos que as vizinhas do bairro? | Não: em todas as faixas de distância a contagem fica perto da média do bairro (ρ = −0,02) |
+| A distância à EDL melhora a previsão? | Não: o MAE por armadilha muda entre −0,6 e +1,0 ovo (menos de 1%) |
+| A contagem caiu depois da instalação de abril de 2024? | Não: as armadilhas a até 500 m passaram a ter 46% mais ovos nos 6 ciclos seguintes que as a mais de 1 km; o placebo em 2025 e 2026 dá negativo |
+
+A ovitrampa mede postura de ovos, não emergência de adultos, e a própria EDL atrai a fêmea grávida; por isso o
+aumento não mostra que as EDLs falham. Achado lateral: as previsões por armadilha do Random Forest, somadas para a
+cidade, erram cerca de 28 ovos por palheta contra 32,5 da persistência. Detalhes em `notebooks/03_edl.ipynb` e no
+relatório.

@@ -1,0 +1,732 @@
+\documentclass[12pt]{article}
+
+\usepackage{sbc-template}
+\usepackage{graphicx,url}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[brazil]{babel}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{amsmath}
+\usepackage{float}
+
+\graphicspath{{figuras/}{../figures/}}
+\sloppy
+
+\newcommand{\aedes}{\textit{Ae.~aegypti}}
+% O estilo da SBC cita sempre entre colchetes, [Autor Ano]; a citação no corpo da frase usa o mesmo formato.
+\providecommand{\citeasnoun}[1]{\cite{#1}}
+
+\title{OvoCast Recife: previsão da densidade de ovos\\
+de \textit{Aedes aegypti} com clima defasado e aprendizado de máquina}
+
+% Acrescente aqui os demais integrantes do grupo.
+\author{Pedro Soares Pereira\inst{1}, Thiago Alves\inst{1}}
+
+\address{CESAR School -- Recife, PE -- Brasil\\
+  Disciplina: Machine Learning I -- 2026.2}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+This work reproduces Steindorf et al.\ (2025), who forecast \textit{Aedes} egg counts in the Basque Country
+from lagged weather, using 138 thousand ovitrap readings collected by Recife's vector surveillance service
+(GEVACZ) from 2024 to mid-2026. Readings were aggregated into the 15-day collection cycle, joined to rainfall
+(APAC) and temperature and humidity (Open-Meteo), and modelled with KNN, decision trees, random forests,
+AdaBoost, XGBoost and SARIMAX, trained on 2024 and tested on the full year 2025. Models that predict the
+level of the egg density index never beat persistence, because 2025 was higher than any value seen in
+training. Predicting the change from the last reading did: KNN reached a mean absolute error of 30.3 eggs
+per trap against 32.6 for persistence, and 25.0 against 32.3 on the first half of 2026. Distance to larvicide
+dissemination stations did not improve forecasts, and traps near stations installed in April 2024 recorded
+more eggs afterwards, not fewer.
+\end{abstract}
+
+\begin{resumo}
+Este trabalho reproduz Steindorf et al.\ (2025), que previram a contagem de ovos de \textit{Aedes} no País
+Basco a partir do clima defasado, com 138 mil leituras de ovitrampas da Gerência de Vigilância Ambiental e
+Controle de Zoonoses do Recife (GEVACZ) entre 2024 e meados de 2026. As leituras foram agregadas no ciclo de
+15 dias, unidas à chuva (APAC) e à temperatura e umidade (Open-Meteo) e modeladas com KNN, árvore de decisão,
+Random Forest, AdaBoost, XGBoost e SARIMAX, com treino em 2024 e teste no ano de 2025 inteiro. Os modelos que
+preveem o nível do índice de densidade de ovos nunca superam a persistência, porque 2025 ficou acima de
+tudo o que o treino mostrou. Prever a variação em relação à última leitura resolveu: o KNN errou 30,3 ovos
+por palheta contra 32,6 da persistência, e 25,0 contra 32,3 no primeiro semestre de 2026. A distância às
+estações disseminadoras de larvicida não melhorou a previsão, e as armadilhas perto das estações
+instaladas em abril de 2024 passaram a registrar mais ovos, não menos.
+\end{resumo}
+
+% =====================================================================
+\section{Introdução}
+
+O \aedes{} transmite dengue, zika e chikungunya e está presente o ano inteiro no Recife. A Gerência de
+Vigilância Ambiental e Controle de Zoonoses (GEVACZ) da Prefeitura acompanha o mosquito com cerca de 2.900
+ovitrampas: vasos pretos com água e uma palheta de eucatex onde a fêmea põe ovos. A palheta fica 15 dias em
+campo e os ovos são contados no laboratório. Cada ciclo de 15 dias produz cerca de 2 mil leituras, e o ano
+tem 24 ciclos. A cidade tem tradição nesse tipo de vigilância: foi no Recife que se mostrou que a coleta
+contínua de ovos detecta a variação da população do mosquito com mais sensibilidade que os levantamentos de
+larvas \cite{regis2008,regis2013}.
+
+Uma série tão longa e regular permite perguntar se a infestação do próximo ciclo pode ser prevista. Se o
+índice de ovos de daqui a 15 dias pudesse ser antecipado, a GEVACZ ganharia tempo para concentrar visitas e
+mutirões onde a infestação vai subir. \citeasnoun{steindorf2025} fizeram essa pergunta no País Basco, na
+Espanha, com ovitrampas de \textit{Aedes albopictus}: modelaram a contagem de ovos a partir da temperatura,
+da umidade e da chuva com defasagem, compararam modelos com e sem a contagem de ovos do período anterior e
+testaram num ano inteiro que não entrou no treino.
+
+Este trabalho reproduz esse desenho com os dados do Recife, adapta o que não se aplica a um mosquito
+endêmico num clima tropical e justifica cada decisão. Ele também acrescenta uma extensão que o artigo não
+tem: as estações disseminadoras de larvicida (EDL), potes com piriproxifeno que a GEVACZ instala em pontos
+estratégicos da cidade. A extensão pergunta se a distância até uma EDL ajuda a prever a contagem de ovos
+e se a contagem cai perto delas.
+
+O restante do texto está organizado assim. A Seção~\ref{sec:problema} define o problema e os objetivos.
+A Seção~\ref{sec:relacionados} revisa os trabalhos relacionados. A Seção~\ref{sec:metodo} descreve os
+dados, o tratamento, os modelos, a validação e a infraestrutura de MLOps. A Seção~\ref{sec:resultados}
+apresenta os resultados, a Seção~\ref{sec:discussao} os discute e a Seção~\ref{sec:conclusao} conclui.
+
+% =====================================================================
+\section{Problema e objetivos}\label{sec:problema}
+
+\subsection{Problema}
+
+O problema é de regressão em série temporal. O alvo é o Índice de Densidade de Ovos (IDO), a média de ovos
+por palheta lida num ciclo, que a GEVACZ já usa nos boletins. A previsão é feita um ciclo à frente (15 dias),
+para a cidade inteira e para cada um dos oito distritos sanitários (DS). Os preditores são o clima das
+semanas anteriores e o próprio IDO do ciclo anterior.
+
+Três características dos dados tornam a reprodução não trivial. Primeiro, o histórico disponível é curto:
+dois anos completos (2024 e 2025) e metade de 2026, contra seis a sete anos no artigo. Segundo, o mosquito
+está ativo o ano todo: quase toda palheta tem ovo, ao contrário do País Basco, onde a maioria das palhetas
+era zero. Terceiro, 2025 foi bem mais infestado que 2024, o que testa a capacidade dos modelos de prever um
+nível que nunca viram.
+
+\subsection{Objetivos}
+
+O objetivo geral é avaliar se o IDO do ciclo seguinte no Recife pode ser previsto com o clima defasado e a
+contagem anterior, usando os modelos de aprendizado de máquina da disciplina, e disponibilizar a solução de
+forma reprodutível. Os objetivos específicos são:
+
+\begin{enumerate}
+  \item agregar as leituras em janelas regulares e tratar zeros, leituras ausentes e valores extremos;
+  \item unir temperatura, umidade e chuva com defasagens escolhidas sem olhar o período de teste;
+  \item comparar KNN, árvore de decisão, Random Forest, AdaBoost, XGBoost e SARIMAX com e sem a defasagem
+        da contagem de ovos;
+  \item validar no tempo, com treino no passado e teste num ano inteiro, e prever o ano seguinte;
+  \item verificar se a distância às EDLs melhora a previsão e se a infestação é menor perto delas;
+  \item registrar experimentos no MLflow, publicar um \textit{dashboard} interativo e empacotar tudo em Docker.
+\end{enumerate}
+
+% =====================================================================
+\section{Trabalhos relacionados}\label{sec:relacionados}
+
+\subsection{Ovitrampas como medida da população do mosquito}
+
+\citeasnoun{regis2008} avaliaram no Recife um sistema de vigilância baseado em coleta contínua de ovos com
+ovitrampas georreferenciadas: o índice de positividade geral foi de 98,5\%, com densidades de 100 a 2.500
+ovos por armadilha e ciclo. O mesmo grupo aplicou o sistema em
+escala real em duas cidades de Pernambuco e registrou queda sustentada da densidade de ovos com a estratégia
+integrada de monitoramento e controle \cite{regis2013}.
+\citeasnoun{codeco2015} compararam o índice predial de larvas com quatro armadilhas em cinco cidades
+brasileiras: o índice predial ficou quase sempre em zero, enquanto as armadilhas, ovitrampas incluídas,
+acompanharam melhor a variação sazonal. Esses resultados justificam usar o IDO como alvo.
+
+\subsection{Clima e \textit{Aedes}}
+
+\citeasnoun{honorio2009} acompanharam ovitrampas e armadilhas de adultos em três bairros do Rio de Janeiro e
+encontraram associação entre temperatura, chuva e os índices do mosquito com defasagem de uma semana.
+\citeasnoun{mordecai2017} mostraram com modelos mecanísticos que a transmissão de dengue, zika e
+chikungunya ocorre entre 18 °C e 34 °C, com máximo entre 26 °C e 29 °C. No Recife a temperatura média fica
+quase sempre dentro dessa faixa, o que antecipa um dos achados deste trabalho: aqui a temperatura limita
+pouco o mosquito.
+
+\subsection{Aprendizado de máquina para prever vetores}
+
+\citeasnoun{steindorf2025}, o artigo reproduzido, agregaram as contagens de ovos em janelas de 14 dias,
+escolheram a defasagem de cada variável climática pela correlação de Spearman e compararam Random Forest,
+SARIMAX, modelo linear generalizado e árvores de inferência condicional, com e sem a contagem de ovos
+defasada. Incluir a contagem defasada melhorou a maioria dos modelos. Em Bizkaia, o ano de teste (2023) foi
+atipicamente alto, e o Random Forest caiu de $R^2 = 0{,}98$ no treino para $0{,}15$ no teste.
+
+Outros trabalhos usaram ovitrampas como alvo ou preditor. \citeasnoun{scavuzzo2018} modelaram a oviposição
+semanal numa cidade argentina com variáveis de satélite e obtiveram o melhor resultado com KNN.
+\citeasnoun{ceiahasse2023} previram a tendência da contagem de ovos na Ilha da Madeira com aprendizado
+profundo e concluíram que a contagem anterior é o preditor mais informativo.
+\citeasnoun{sanchezgendriz2022} usaram o índice de ovos de Natal como preditor de casos de dengue com
+quatro a seis semanas de antecedência. \citeasnoun{piovezan2022} usaram aprendizado de máquina para medir
+o efeito de ações de controle sobre os ovos em ovitrampas de um município paulista. No Recife,
+\citeasnoun{lima2026} combinaram dados da APAC e do INMET com o levantamento de índice rápido (LIRAa) para
+prever a densidade de criadouros.
+
+\subsection{Disseminação de larvicida pelo próprio mosquito}
+
+\citeasnoun{devine2009} mostraram que fêmeas que pousam em estações com piriproxifeno levam o produto para os
+criadouros vizinhos, o que reduziu a emergência de adultos em 42\% a 98\% em ensaios no Peru.
+\citeasnoun{abadfranch2015} encontraram contaminação de até 94\% dos criadouros sentinela a até 400~m das
+estações num bairro urbano tropical, e depois relataram o uso da estratégia numa cidade inteira, Manacapuru
+\cite{abadfranch2017}. Esses estudos medem a mortalidade de larvas e a emergência de adultos, não a
+quantidade de ovos postos. Essa diferença importa para a interpretação da extensão deste trabalho.
+
+A Tabela~\ref{tab:relacionados} resume os trabalhos mais próximos.
+
+\begin{table}[htb]
+\centering
+\caption{Trabalhos relacionados mais próximos deste estudo.}\label{tab:relacionados}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}l l l X@{}}
+\toprule
+Trabalho & Local & Alvo & Métodos e achado principal \\
+\midrule
+\citeasnoun{steindorf2025} & País Basco & ovos (ovitrampa) & RF, SARIMAX, GLM; clima defasado e ovos defasados melhoram a previsão \\
+\citeasnoun{scavuzzo2018} & Argentina & ovos (ovitrampa) & KNN, SVM, redes e árvores com satélite; KNN foi o melhor \\
+\citeasnoun{ceiahasse2023} & Madeira & tendência dos ovos & aprendizado profundo; contagem anterior é o preditor mais informativo \\
+\citeasnoun{sanchezgendriz2022} & Natal & casos de dengue & LSTM com índice de ovos como preditor \\
+\citeasnoun{lima2026} & Recife & criadouros (LIRAa) & RF, MLP, SVR e ELM com clima da APAC e do INMET \\
+Este trabalho & Recife & IDO (ovitrampa) & KNN, árvores, RF, AdaBoost, XGBoost e SARIMAX; previsão da variação; efeito das EDLs \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% =====================================================================
+\section{Material e método}\label{sec:metodo}
+
+\subsection{Dados}
+
+\textbf{Ovitrampas.} A GEVACZ cedeu as planilhas de leitura de 2024 e 2025 completos (24 ciclos cada, oito
+planilhas por DS e uma aba por bairro, em formato largo) e de 2026 até o ciclo 12 (julho, em formato
+longo). Cada linha tem a armadilha, o ciclo, a data de coleta, o número de ovos e um campo de observação. A
+Tabela~\ref{tab:dados} resume o volume.
+
+\begin{table}[htb]
+\centering
+\caption{Volume das leituras de ovitrampa por ano.}\label{tab:dados}
+\footnotesize
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Ano & Ciclos & Armadilhas & Leituras & Lidas & Recuperadas & Sem leitura \\
+\midrule
+2024 & 24 & 2.229 & 53.424 & 48.503 & 1.783 & 3.138 \\
+2025 & 24 & 2.249 & 53.778 & 48.426 & 1.897 & 3.455 \\
+2026 & 12 & 2.871 & 31.455 & 28.782 & 680 & 1.993 \\
+\midrule
+Total & 60 & -- & 138.657 & 125.711 & 4.360 & 8.586 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Georreferenciamento e EDLs.} Uma planilha de 2026 traz a coordenada de 2.871 armadilhas, das quais
+2.658 são válidas. Outra lista 351 pontos estratégicos (ferros-velhos, depósitos de recicláveis, obras,
+unidades de saúde) com 1.273 EDLs, mas 164 desses pontos não têm coordenada, entre eles 37 dos 45 do DS III.
+Só uma planilha de monitoramento, a do DS VI, traz data de instalação junto com coordenada: quatro pontos
+com 31 EDLs instaladas em 9 e 10 de abril de 2024. O DS VII tem datas (janeiro e março de 2026), mas sem
+coordenada.
+
+\textbf{Clima.} O portal do INMET estava em manutenção durante a coleta. A chuva diária veio dos postos
+pluviométricos da Agência Pernambucana de Águas e Clima (APAC): Alto da Brasileira como principal e Santo
+Amaro para preencher falhas. Temperatura e umidade vieram do Open-Meteo \cite{openmeteo}, que distribui a
+reanálise ERA5 \cite{hersbach2020}, agregadas de valores horários para diários. Dos 1.127 dias entre
+outubro de 2023 e outubro de 2026, a chuva veio do posto principal em 1.093, do posto reserva em 22 e da
+reanálise em 12. A reanálise acompanha o ritmo da chuva medida (Spearman de 0,83 por quinzena), mas
+subestima o volume em 32\% (2024) e 42\% (2025); por isso só preenche os dias sem posto.
+
+\textbf{Privacidade.} As planilhas trazem endereço de residências e nomes de agentes. Elas nunca foram para
+o repositório: só as séries agregadas por ciclo, por distrito e por bairro, e os resultados agregados da
+extensão, são versionados.
+
+\subsection{Tratamento}
+
+As decisões de tratamento diferem das do artigo porque o dado é diferente. A Tabela~\ref{tab:tratamento}
+resume cada uma.
+
+\begin{table}[htb]
+\centering
+\caption{Decisões de tratamento e justificativa.}\label{tab:tratamento}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}p{4.3cm} p{3.6cm} X@{}}
+\toprule
+Situação & Decisão & Justificativa \\
+\midrule
+Observação F, E, R ou D (fechada, extraviada, recusada, desocupada) & fora da média & não houve leitura; não é zero ovo \\
+Palheta recuperada fora do dia (REC) & fora da média & ficou mais tempo em campo; incluí-la muda o IDO em 0,4\% em média (no máximo 2,6\%) \\
+Ano digitado errado na data (ex.: ciclos 21--23 de 2025 gravados como 2026) & ano corrigido pela data esperada do ciclo & dia e mês estão certos; 10.924 datas corrigidas \\
+Data a mais de 60 dias da esperada & descartada & não há como saber o ano certo (114 leituras) \\
+Contagem acima do percentil 99,5 do ano & limitada a esse valor (winsorização) & contagens de 2 a 4 mil ovos podem ser erro de digitação; a média do ciclo muda menos de 10 ovos \\
+Ciclo sem coleta & não existe na série & o artigo preencheu com zero o inverno basco; no Recife todo ciclo tem coleta \\
+Média móvel centrada do artigo & não usada & usa ciclos futuros para calcular o valor de hoje e vazaria o teste para o alvo \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+A data esperada de um ciclo $c$ no ano $a$ foi definida como 1º de janeiro de $a$ mais
+$(c - 0{,}5) \cdot 365/24 + 14$ dias. Quando a data digitada fica a mais de 60 dias dessa âncora, mas a troca
+do ano a aproxima, o ano é corrigido.
+
+\textbf{Agregação.} O artigo agregou as contagens em janelas de 14 dias. Aqui a unidade natural é o ciclo
+da GEVACZ, de 15 dias, que recebe a data mediana de coleta. O intervalo médio entre ciclos consecutivos foi
+de 15,4 dias. O artigo usou a média das 20 maiores contagens da província para contornar os zeros. No
+Recife só 1,4\% das palhetas lidas têm zero ovo, a mediana por palheta é de 140 ovos e o índice de
+positividade (IPO) fica entre 96\% e 100\%. Por isso o alvo é o IDO de todas as palhetas lidas. Para
+verificar que a expansão da rede em 2026 não criou degraus na série, o IDO foi recalculado só com as 1.951
+armadilhas presentes nos três anos: a correlação com a série completa passou de 0,99.
+
+\subsection{Variáveis climáticas e defasagens}
+
+Para cada ciclo, o clima é resumido na janela de 15 dias que termina na data mediana de coleta: chuva
+acumulada, temperatura média, mínima e máxima e umidade relativa média. A defasagem $k$ é a mesma janela
+deslocada $15k$ dias para trás, com $k$ de 0 a 6. Como no artigo, a defasagem de cada variável foi escolhida
+pela maior correlação de Spearman em módulo com o IDO, mas usando só os 24 ciclos de 2024, para que o ano de
+teste não influencie a seleção. O resultado foi chuva com $k=2$ ($\rho = 0{,}52$), temperatura média com $k=4$
+($\rho = 0{,}45$) e umidade com $k=0$ ($\rho = 0{,}38$). As três temperaturas são muito correlacionadas entre
+si, então só a média entra nos modelos.
+
+\subsection{Formulações e modelos}
+
+Os modelos foram treinados em três conjuntos de variáveis:
+
+\begin{itemize}
+  \item \textbf{clima}: chuva, temperatura média e umidade nas defasagens escolhidas; alvo = IDO$_t$. É o
+        modelo ``sem a defasagem dos ovos'' do artigo;
+  \item \textbf{clima + IDO}: as mesmas variáveis mais o IDO$_{t-1}$; alvo = IDO$_t$. É o modelo ``com a
+        defasagem'' do artigo;
+  \item \textbf{clima + IDO, variação}: as mesmas variáveis, mas o modelo aprende
+        $\Delta_t = \text{IDO}_t - \text{IDO}_{t-1}$ e a previsão é $\text{IDO}_{t-1} + \hat{\Delta}_t$.
+        Esta formulação é uma extensão deste trabalho, motivada pelo diagnóstico da Seção~\ref{sec:discussao}.
+\end{itemize}
+
+Os modelos são os vistos na disciplina, implementados no scikit-learn \cite{pedregosa2011}: KNN
+\cite{cover1967}, árvore de decisão \cite{breiman1984}, Random Forest \cite{breiman2001}, AdaBoost na
+versão para regressão \cite{drucker1997} e XGBoost \cite{chen2016}. O modelo adicional permitido é o SARIMAX
+\cite{seabold2010}, um dos dois melhores do artigo, com a ordem $(p,0,q)$ escolhida pelo critério de Akaike.
+Como há um único ano de treino, ele não tem componente sazonal, e no conjunto com IDO o termo autorregressivo
+substitui o IDO$_{t-1}$. KNN e AdaBoost recebem as variáveis padronizadas dentro do \textit{pipeline}, para
+que a média e o desvio do teste não vazem para o treino.
+
+Toda comparação inclui três referências: a \textbf{persistência} (IDO$_t$ = IDO$_{t-1}$), a \textbf{média
+do treino} e a \textbf{sazonal ingênua} (o IDO do mesmo ciclo no ano anterior), as referências usuais em previsão de séries temporais \cite{hyndman2021}. Um modelo só é útil se
+errar menos que a persistência, que é o que a GEVACZ faria sem modelo nenhum.
+
+Além da série da cidade (24 ciclos de treino), os mesmos modelos foram treinados num \textbf{painel} com os
+oito distritos (192 linhas de treino), com o distrito como variável categórica. A previsão do painel é
+agregada para a cidade pela média ponderada pelo número de palhetas lidas.
+
+\subsection{Validação}\label{sec:validacao}
+
+A Tabela~\ref{tab:validacao} resume a estratégia e a justificativa de cada parte.
+
+\begin{table}[htb]
+\centering
+\caption{Estratégia de validação.}\label{tab:validacao}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}p{2.6cm} p{5.2cm} X@{}}
+\toprule
+Requisito & O que foi feito & Por quê \\
+\midrule
+Holdout & treino nos 24 ciclos de 2024; teste nos 24 ciclos de 2025 & é o desenho do artigo: treinar no passado e testar num ano inteiro \\
+Validação cruzada & janela crescente sobre os ciclos de 2024: 4 dobras, primeiro treino com 8 ciclos & o $k$-fold aleatório poria ciclos futuros no treino \cite{bergmeir2012} \\
+Grid Search & KNN ($k$, pesos, distância) e árvore (profundidade, folhas) & espaços pequenos e discretos \\
+Random Search & Random Forest, AdaBoost e XGBoost, 30 sorteios & espaços grandes e contínuos \cite{bergstra2012} \\
+Leave-One-Out & por distrito: treino em 7 DS (2024), teste no 8º (2025) & deixar um ciclo de fora usaria o futuro para prever o passado; deixar um distrito de fora mede a generalização para uma área nunca vista \\
+Ano seguinte & retreino em 2024--2025 e previsão de 2026, conferida nos 12 ciclos observados & é a etapa final do artigo, aqui com conferência \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+As métricas são o erro absoluto médio (MAE, principal, em ovos por palheta), a raiz do erro quadrático
+médio (RMSE), o $R^2$ e o viés médio (previsto menos observado). O MAE foi escolhido como principal por ser
+na unidade do índice e menos sensível a um único ciclo atípico.
+
+Para 2026 há dois modos. No modo \textbf{um passo}, cada ciclo é previsto com o IDO observado do ciclo
+anterior, como seria o uso operacional. No modo \textbf{recursivo}, o modelo não vê nenhuma palheta de 2026 e
+usa a própria previsão como IDO$_{t-1}$ do ciclo seguinte, como no artigo. Como o clima disponível termina em
+31/10/2026, os ciclos posteriores usam a média de 2024--2025 do mesmo período.
+
+\subsection{Extensão: estações disseminadoras de larvicida}
+
+A extensão trabalha no nível da armadilha, porque é nesse nível que a distância até uma EDL varia. Foram
+usadas 107.420 leituras de 2.655 armadilhas com coordenada. Para cada armadilha foram calculadas a distância
+à EDL mais próxima (fórmula de haversine) e o número de EDLs num raio de 500~m. A mediana da distância é de
+471~m. Três análises responderam às perguntas do enunciado:
+
+\begin{enumerate}
+  \item \textbf{Corte transversal.} Para cada leitura, a contagem foi dividida pela média do bairro no mesmo
+        ciclo. Essa razão, média por armadilha, foi comparada entre faixas de distância, com intervalo de
+        confiança de 95\% por \textit{bootstrap}. O DS III ficou de fora porque só 8 de seus 45 pontos têm
+        coordenada.
+  \item \textbf{Previsão.} Holdout 2024 $\rightarrow$ 2025 da contagem de cada armadilha, com KNN, Random
+        Forest e XGBoost, nas formulações de nível e de variação, com e sem as duas variáveis de EDL. As
+        demais variáveis são o clima, a contagem anterior da armadilha e a média do bairro no ciclo anterior.
+        A diferença de MAE recebeu intervalo por \textit{bootstrap} de armadilhas, e a importância das
+        variáveis foi medida por permutação.
+  \item \textbf{Antes e depois (tempo desde a instalação).} Com a instalação de abril de 2024 no DS VI, as
+        armadilhas a até 500~m dos quatro pontos (grupo ``perto'') foram comparadas com as do mesmo distrito a
+        mais de 1~km de qualquer EDL conhecida (``longe''), num estudo de evento com diferença em diferenças
+        \cite{angrist2009} sobre $\log(1 + \text{ovos})$. O raio de 300~m serviu de sensibilidade, e a mesma
+        comparação feita em abril de 2025 e de 2026, sem instalação nova, serviu de placebo.
+\end{enumerate}
+
+\subsection{Infraestrutura e MLOps}
+
+O código está no repositório do projeto, em módulos Python. A ingestão e a preparação são orquestradas por
+\texttt{python -m src.pipeline}, que executa em ordem as etapas \texttt{ovt} (leitura das planilhas,
+correção de datas, classificação das leituras, winsorização e agregação), \texttt{geo} (coordenadas e
+distâncias), \texttt{clima} (APAC e Open-Meteo) e \texttt{features} (janelas, defasagens e seleção). O
+treino (\texttt{src.treino}), a previsão de 2026 (\texttt{src.previsao}) e a extensão (\texttt{src.edl})
+registram tudo no MLflow \cite{zaharia2018}: parâmetros, métricas, previsões, figuras e o modelo. São sete
+experimentos: \texttt{holdout-2025-cidade}, \texttt{holdout-2025-painel-ds}, \texttt{leave-one-ds-out},
+\texttt{previsao-2026}, \texttt{edl-corte-transversal}, \texttt{edl-previsao-armadilha} e
+\texttt{edl-antes-depois}. O modelo campeão fica no registro de modelos como \texttt{ovocast-ido}, com os
+apelidos \texttt{campeao} (treinado em 2024) e \texttt{producao} (retreinado em 2024--2025).
+
+O \textit{dashboard}, em Streamlit, tem páginas de visão geral, comparação de modelos, previsões, clima e
+defasagens, distritos, EDLs e MLflow. A solução sobe com \texttt{docker compose up}: um serviço para o
+servidor MLflow (porta 5000) e outro para o \textit{dashboard} (porta 8501). Um terceiro serviço, opcional,
+refaz todo o pipeline a partir das planilhas da GEVACZ.
+
+% =====================================================================
+\section{Resultados}\label{sec:resultados}
+
+\subsection{Análise exploratória}
+
+A Tabela~\ref{tab:descritiva} resume as variáveis nos 48 ciclos de 2024 e 2025. O IDO médio da cidade ficou
+em 210 ovos por palheta, com assimetria à direita. A chuva quinzenal é a variável mais assimétrica, com
+quinzenas secas e algumas muito chuvosas. A temperatura varia pouco: de 24,0 °C a 27,9 °C. O teste de
+Shapiro-Wilk rejeitou a normalidade de todas as variáveis, e por isso as correlações usam Spearman, como no
+artigo. O teste ADF rejeitou a raiz unitária da série da cidade ($p < 0{,}01$), e a série foi modelada sem
+diferenciação.
+
+\begin{table}[htb]
+\centering
+\caption{Estatística descritiva por ciclo (2024--2025, 48 ciclos).}\label{tab:descritiva}
+\footnotesize
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Variável & Média & Desvio & Mínimo & Mediana & Máximo \\
+\midrule
+IDO (ovos por palheta) & 209,5 & 41,6 & 155,8 & 200,1 & 334,3 \\
+Chuva na quinzena (mm) & 96,7 & 111,8 & 0,0 & 64,6 & 534,1 \\
+Temperatura média (°C) & 26,0 & 1,2 & 24,0 & 26,3 & 27,9 \\
+Umidade relativa (\%) & 77,5 & 4,5 & 70,1 & 77,0 & 85,5 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A Figura~\ref{fig:serie} mostra a série. Em 2025 e 2026 o IDO sobe entre fevereiro e julho, junto com a
+quadra chuvosa, e outubro a dezembro é o vale nos três anos. 2025 foi o ano mais infestado: IDO médio de 224,
+contra 195 em 2024, com o pico da série em março (334). Em 5 dos 24 ciclos de 2025 o IDO ficou acima do
+máximo de 2024.
+
+\begin{figure}[htb]
+\centering
+\includegraphics[width=\textwidth]{fig01_series_ido_clima.png}
+\caption{IDO da cidade por ciclo e clima da quinzena de cada coleta (janeiro de 2024 a julho de 2026).}
+\label{fig:serie}
+\end{figure}
+
+Os oito distritos sobem e descem juntos (Figura~\ref{fig:heatmap}): a sazonalidade é da cidade. O que
+muda é o nível: o DS II tem o IDO mais alto (cerca de 261) e o DS I o mais baixo (cerca de 185).
+
+\begin{figure}[htb]
+\centering
+\includegraphics[width=\textwidth]{fig04_heatmap_ds.png}
+\caption{IDO por distrito sanitário e ciclo.}
+\label{fig:heatmap}
+\end{figure}
+
+A Figura~\ref{fig:lags} mostra a correlação defasada, análoga à Figura 5 do artigo. A chuva tem efeito
+positivo máximo com 15 a 30 dias de atraso, o tempo de encher criadouros e de uma geração de fêmeas chegar à
+oviposição. No País Basco a chuva de dez semanas antes \emph{reduzia} os ovos. A temperatura tem correlação
+nula no mesmo ciclo quando se usa a série inteira ($\rho = -0{,}01$), ao contrário do País Basco
+($\rho \geq 0{,}72$), e só fica positiva com 60 a 75 dias de atraso: o pico de calor de janeiro a março
+antecede em dois meses o pico de ovos. A umidade é positiva no mesmo ciclo e no seguinte. O IDO do ciclo
+anterior é o preditor isolado mais forte ($\rho = 0{,}47$).
+
+\begin{figure}[htb]
+\centering
+\includegraphics[width=\textwidth]{fig07_correlacao_defasada.png}
+\caption{Correlação de Spearman entre o IDO e o clima defasado de 0 a 6 ciclos. O círculo aberto marca a defasagem de maior $|\rho|$.}
+\label{fig:lags}
+\end{figure}
+
+\subsection{Holdout: treino em 2024, teste em 2025}
+
+A Tabela~\ref{tab:holdout} e a Figura~\ref{fig:mae} trazem o resultado na série da cidade. A persistência
+errou em média 32,6 ovos por palheta. Nenhum modelo que prevê o nível do IDO a superou: eles ficaram entre
+37,2 (SARIMAX só com clima) e 42,9 (SARIMAX com IDO), todos com viés de $-25$ a $-35$ ovos, ou seja,
+subestimando 2025.
+Acrescentar o IDO do ciclo anterior não ajudou na formulação de nível. Na formulação de variação, o viés caiu
+para $-9$ a $-16$ e três modelos passaram a persistência: KNN (30,3), AdaBoost (30,4) e Random Forest (31,6).
+
+\begin{table}[htb]
+\centering
+\caption{Holdout na série da cidade (teste: 24 ciclos de 2025). MAE, RMSE e viés em ovos por palheta.}\label{tab:holdout}
+\footnotesize
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+Conjunto & Modelo & MAE & RMSE & $R^2$ & Viés \\
+\midrule
+\multirow{3}{*}{Referência} & Persistência & 32,6 & 41,5 & 0,27 & 1,9 \\
+ & Sazonal ingênua & 43,8 & 55,7 & $-0{,}28$ & $-31{,}6$ \\
+ & Média do treino & 46,0 & 57,3 & $-0{,}39$ & $-30{,}4$ \\
+\midrule
+\multirow{3}{*}{Clima} & SARIMAX & 37,2 & 47,3 & 0,05 & $-28{,}2$ \\
+ & Random Forest & 37,6 & 50,0 & $-0{,}06$ & $-29{,}3$ \\
+ & Árvore & 37,7 & 51,9 & $-0{,}14$ & $-25{,}4$ \\
+\midrule
+\multirow{3}{*}{Clima + IDO} & KNN & 38,9 & 51,6 & $-0{,}13$ & $-32{,}9$ \\
+ & Random Forest & 40,2 & 50,7 & $-0{,}09$ & $-31{,}1$ \\
+ & SARIMAX & 42,9 & 53,2 & $-0{,}20$ & $-33{,}2$ \\
+\midrule
+\multirow{5}{*}{Clima + IDO, variação} & \textbf{KNN} & \textbf{30,3} & 39,5 & 0,34 & $-12{,}1$ \\
+ & AdaBoost & 30,4 & 39,1 & 0,35 & $-15{,}6$ \\
+ & Random Forest & 31,6 & 38,9 & 0,36 & $-9{,}0$ \\
+ & XGBoost & 34,5 & 42,7 & 0,23 & $-13{,}8$ \\
+ & Árvore & 35,3 & 43,6 & 0,19 & $-16{,}2$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htb]
+\centering
+\includegraphics[width=\textwidth]{fig12_mae_modelos.png}
+\caption{MAE no teste de 2025 por modelo e conjunto de variáveis, na série da cidade e no painel de distritos agregado para a cidade. A linha marca a persistência.}
+\label{fig:mae}
+\end{figure}
+
+O campeão escolhido pelo menor MAE no teste foi o KNN da formulação de variação, com $k = 5$, pesos pelo
+inverso da distância e distância de Manhattan, escolhidos pelo Grid Search. Seu MAE na validação cruzada
+dentro de 2024 foi de 22,8 e no teste de 30,3. Com pesos pela distância, cada ciclo de treino prevê a si
+mesmo, e o erro de treino é zero por construção; a referência para sobreajuste é a validação cruzada. A
+razão entre RMSE e MAE ficou entre 1,23 e 1,40 em todos os modelos da cidade, perto do 1,25 esperado para
+erros normais: não há um ciclo isolado com erro desproporcional.
+
+A Figura~\ref{fig:real} mostra o ano de teste. O SARIMAX e o Random Forest de nível acompanham a forma do ano,
+mas ficam abaixo do pico de fevereiro a julho de 2025. A persistência acerta o nível, sempre com um ciclo de
+atraso. O campeão erra menos que a persistência quando o IDO cai (19 contra 37 ovos), porque o clima
+sinaliza a queda, mas erra mais quando o IDO sobe (43 contra 31): ainda não antecipa os picos.
+
+\begin{figure}[htb]
+\centering
+\includegraphics[width=\textwidth]{fig13_real_previsto_2025.png}
+\caption{IDO observado e previsto no teste de 2025: persistência, SARIMAX (só clima), Random Forest (clima + IDO) e o campeão (KNN, variação).}
+\label{fig:real}
+\end{figure}
+
+No painel de distritos, o padrão se repete. Agregado para a cidade, o KNN de variação errou 33,0 contra 35,3
+da persistência. No nível do distrito, o MAE do KNN foi de 37,7 contra 41,6. O SARIMAX ajustado por distrito
+extrapolou, com MAE acima de 100 e previsões negativas, e foi descartado.
+
+\subsection{Leave-one-DS-out}
+
+Treinando em sete distritos e testando no oitavo (Figura~\ref{fig:lodo}), o MAE médio caiu de cerca de 50 (só
+clima) para cerca de 45 (com IDO) e para cerca de 39 (variação). O DS II concentra o erro: os modelos de nível
+erram mais de 110 ovos por palheta lá, porque o nível do DS II fica acima do de todos os outros distritos. Na
+formulação de variação, esse erro cai para cerca de 70.
+
+\begin{figure}[htb]
+\centering
+\includegraphics[width=\textwidth]{fig14_lodo.png}
+\caption{MAE por distrito deixado de fora, por modelo e conjunto de variáveis.}
+\label{fig:lodo}
+\end{figure}
+
+\subsection{Previsão de 2026}
+
+Retreinados com 2024 e 2025, os modelos da formulação de variação foram conferidos nos 12 ciclos observados
+de 2026 (Tabela~\ref{tab:2026} e Figura~\ref{fig:2026}). No modo um passo, o KNN errou 25,0 ovos por palheta,
+contra 32,3 da persistência: o ganho sobre a referência subiu de 7\% (teste de 2025) para 23\%, porque o
+treino agora inclui um ano alto. No modo recursivo, o erro de um ciclo contamina os seguintes; o AdaBoost foi o
+mais estável (24,7, viés de $-2{,}6$) e o XGBoost derivou para cima (42,6). Para o segundo semestre, ainda
+sem palhetas para conferir, a previsão recursiva indica queda até cerca de 170 ovos por palheta entre
+novembro e dezembro, o vale dos anos anteriores.
+
+\begin{table}[htb]
+\centering
+\caption{Previsão de 2026 conferida nos ciclos 1 a 12 (MAE e viés em ovos por palheta).}\label{tab:2026}
+\footnotesize
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{Um passo} & \multicolumn{2}{c}{Recursivo} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Modelo & MAE & Viés & MAE & Viés \\
+\midrule
+KNN (campeão) & \textbf{25,0} & 2,1 & 36,6 & 0,0 \\
+Árvore & 27,0 & 8,9 & 34,6 & 6,7 \\
+AdaBoost & 27,2 & 7,2 & \textbf{24,7} & $-2{,}6$ \\
+Random Forest & 28,5 & 7,6 & 34,2 & 11,2 \\
+XGBoost & 29,1 & 14,8 & 42,6 & 21,5 \\
+Persistência & 32,3 & -- & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htb]
+\centering
+\includegraphics[width=\textwidth]{fig15_previsao_2026.png}
+\caption{Previsão de 2026. A faixa cinza marca os ciclos com clima substituído pela média de 2024--2025.}
+\label{fig:2026}
+\end{figure}
+
+\subsection{Extensão: EDLs}
+
+\textbf{Corte transversal.} As 1.844 armadilhas analisadas têm, em todas as faixas de distância, contagem
+próxima da média do bairro (Figura~\ref{fig:faixas}). A correlação entre distância e razão foi nula no
+conjunto ($\rho = -0{,}02$; $p = 0{,}50$). Nos DS I e IV ela foi negativa e significativa ($\rho = -0{,}16$ e
+$-0{,}20$): nesses distritos, armadilhas mais perto de uma EDL têm um pouco \emph{mais} ovos que as vizinhas.
+
+\begin{figure}[htb]
+\centering
+\includegraphics[width=0.85\textwidth]{fig16_edl_faixas.png}
+\caption{Contagem da armadilha dividida pela média do bairro no mesmo ciclo, por faixa de distância à EDL mais próxima (média e IC de 95\%).}
+\label{fig:faixas}
+\end{figure}
+
+\textbf{Previsão.} No nível da armadilha, a contagem é muito ruidosa: os modelos erram de 142 a 146 ovos por
+palheta ($R^2$ de 0,14 a 0,16), contra 169 da persistência da própria armadilha. Acrescentar a distância e o
+número de EDLs em 500~m mudou o MAE entre $-0{,}6$ e $+1{,}0$ ovo (Figura~\ref{fig:delta}), menos de 1\% do erro.
+Na permutação, as variáveis de EDL valeram até 0,7 ovo de MAE, contra 21 a 36 da contagem anterior da armadilha.
+A distância às EDLs não ajuda a prever.
+
+\begin{figure}[htb]
+\centering
+\includegraphics[width=0.85\textwidth]{fig17_edl_previsao.png}
+\caption{Diferença de MAE no teste de 2025 entre os modelos com e sem as variáveis de EDL (IC de 95\% por \textit{bootstrap} de armadilhas).}
+\label{fig:delta}
+\end{figure}
+
+Um achado lateral dessa análise: somadas para a cidade, as previsões por armadilha do Random Forest erraram
+27,7 (variação) e 28,1 (nível) ovos por palheta, contra 32,5 da persistência no mesmo recorte. É um ganho maior
+que o do campeão treinado na série da cidade, e a Seção~\ref{sec:discussao} volta a ele.
+
+\textbf{Antes e depois.} No DS VI, 40 armadilhas ficaram a até 500~m dos pontos instalados em abril de 2024 e
+107 a mais de 1~km de qualquer EDL. Antes da instalação, as duas curvas andavam juntas: a inclinação da
+diferença nos seis ciclos anteriores foi praticamente zero (Figura~\ref{fig:evento}). Depois da instalação,
+o grupo perto passou a registrar \emph{mais} ovos que o grupo longe (Tabela~\ref{tab:did}): 46\% a mais nos
+seis ciclos seguintes, com o efeito diminuindo e perdendo significância em 2025 e 2026. Com raio de 300~m, o
+aumento foi maior e persistente. O placebo, a mesma comparação em abril de 2025 e de 2026, deu diferença
+negativa: o salto de 2024 não é um padrão sazonal que se repete todo ano.
+
+\begin{figure}[htb]
+\centering
+\includegraphics[width=\textwidth]{fig18_edl_evento.png}
+\caption{Estudo de evento no DS VI: diferença em $\log(1 + \text{ovos})$ entre armadilhas a até 500~m das EDLs instaladas em abril de 2024 e armadilhas a mais de 1~km de qualquer EDL, centrada na média anterior à instalação.}
+\label{fig:evento}
+\end{figure}
+
+\begin{table}[htb]
+\centering
+\caption{Diferença em diferenças no DS VI: variação percentual da contagem nas armadilhas perto das EDLs em relação às longe (IC de 95\%).}\label{tab:did}
+\footnotesize
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Janela & Raio de 500 m & Raio de 300 m \\
+\midrule
+1 a 6 ciclos depois & +46\% (+16; +87) & +71\% (+30; +132) \\
+Resto de 2024 & +34\% (+7; +69) & +69\% (+31; +134) \\
+2025 & +25\% ($-7$; +71) & +64\% (+12; +150) \\
+2026 (até julho) & +30\% ($-4$; +84) & +64\% (+6; +171) \\
+\midrule
+Placebo abril de 2025 & $-25$\% ($-40$; $-5$) & $-14$\% ($-36$; +12) \\
+Placebo abril de 2026 & $-31$\% ($-51$; $-6$) & $-37$\% ($-61$; $-4$) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Comparação com o artigo}
+
+A Tabela~\ref{tab:artigo} compara os principais pontos com \citeasnoun{steindorf2025}.
+
+\begin{table}[htb]
+\centering
+\caption{Comparação com Steindorf et al.\ (2025).}\label{tab:artigo}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}p{3.2cm} X X@{}}
+\toprule
+Aspecto & País Basco (artigo) & Recife (este trabalho) \\
+\midrule
+Espécie e regime & \textit{Ae.~albopictus}, invasor, ativo de junho a novembro & \aedes, endêmico, ativo o ano todo \\
+Zeros & mediana do alvo igual a zero & 1,4\% das palhetas \\
+Clima dominante & temperatura ($\rho \geq 0{,}72$, 2 semanas antes) & chuva ($\rho \approx 0{,}55$, 15 a 30 dias antes); temperatura só com 60 a 75 dias \\
+Efeito da chuva & negativo & positivo \\
+Melhor no teste & GLM, depois SARIMAX & modelos que preveem a variação (KNN, AdaBoost, RF); SARIMAX é o melhor dos de nível \\
+Defasagem dos ovos & melhora a maioria dos modelos & só melhora quando o alvo é a variação \\
+Ano de teste atípico & Bizkaia 2023, alto & Recife 2025, alto \\
+Histórico de treino & 6 a 7 anos & 1 ano \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% =====================================================================
+\section{Discussão}\label{sec:discussao}
+
+\textbf{Por que os modelos de nível falham.} O salto do erro da validação cruzada (cerca de 20 dentro de 2024)
+para o teste (37 a 43 em 2025) não é sobreajuste comum: é mudança de distribuição entre os anos. 2025 teve
+média 15\% maior e desvio duas vezes maior que 2024, e cinco ciclos acima do máximo de 2024. Árvores, Random
+Forest, AdaBoost, XGBoost e KNN não extrapolam: a previsão nunca passa do maior valor visto no treino. Por isso
+todos os modelos de nível subestimaram 2025 juntos, e as métricas ficaram parecidas entre eles. O artigo
+descreve a mesma situação em Bizkaia. Prever a variação contorna o problema, porque o nível vem da última
+leitura e o modelo só aprende quanto ela muda. O viés caiu de cerca de $-30$ para cerca de $-12$, e essa foi a
+única formulação que superou a persistência.
+
+\textbf{O tamanho do ganho.} O ganho do campeão sobre a persistência em 2025 foi de 2,3 ovos por palheta (7\%),
+medido em 24 ciclos; entre os três melhores modelos de variação a diferença é menor que isso e deve ser lida
+como empate. Em 2026, com um ano a mais de treino, o ganho subiu para 23\%. O campeão acerta melhor as quedas
+que as subidas, o que limita o uso como alerta de pico. O resultado mais robusto do trabalho é qualitativo:
+no Recife, a última leitura carrega a maior parte da informação, e o clima ajuda a corrigir a direção da
+mudança.
+
+\textbf{Previsão de baixo para cima.} Na extensão, o Random Forest treinado com as leituras de cada armadilha
+e somado para a cidade errou cerca de 28 ovos por palheta, contra 32,5 da persistência no mesmo recorte, um
+ganho de 13\% a 15\%. O motivo provável é o volume: são cerca de 37 mil linhas de treino, contra 23 na série
+da cidade. O recorte não é idêntico ao IDO oficial (só armadilhas com coordenada e leitura no ciclo anterior),
+então essa comparação é indicativa e fica como o próximo passo mais promissor.
+
+\textbf{Clima do Recife.} A diferença central para o País Basco é física. Lá a temperatura decide se há
+mosquito. No Recife a temperatura fica sempre na faixa favorável \cite{mordecai2017}, e o que muda o nível é a
+chuva, que cria criadouros, combinada com a infestação que já existia. A defasagem da chuva (15 a 30 dias) é
+compatível com o ciclo de vida do mosquito e mais longa que a de uma semana encontrada no Rio de Janeiro
+\cite{honorio2009}, o que pode refletir a janela de 15 dias das palhetas.
+
+\textbf{EDLs.} A extensão não encontrou redução de ovos perto das EDLs, e a única instalação com data e
+coordenada foi seguida de aumento. Três razões limitam qualquer leitura causal. Primeiro, as EDLs vão para
+pontos estratégicos de maior risco, então a comparação entre armadilhas perto e longe é confundida pela escolha
+do local. Segundo, a evidência antes e depois vem de quatro pontos num só distrito. Terceiro, e mais
+importante, a ovitrampa mede postura de ovos, não emergência de adultos. O piriproxifeno age sobre a
+metamorfose das larvas \cite{devine2009,abadfranch2015}, e a própria EDL é um recipiente atrativo para a fêmea
+grávida. Um aumento local de postura logo depois da instalação é compatível com a estação atraindo fêmeas
+para a vizinhança, sem dizer nada sobre a sobrevivência da prole. Para avaliar o efeito do larvicida, a medida
+certa seria a emergência de adultos ou a mortalidade de larvas em criadouros sentinela, como nos estudos
+citados.
+
+\textbf{Limitações.} O histórico de treino é de um ano, o que impede o SARIMAX sazonal e expõe os modelos a
+qualquer ano atípico. Temperatura e umidade vêm de reanálise, porque o INMET estava fora do ar; a chuva, que é a
+variável mais importante, vem de posto. A seleção das defasagens com 24 ciclos é ruidosa: com a série inteira,
+a chuva ficaria em 1 ciclo e a temperatura em 5. Faltam coordenadas de 47\% dos pontos com EDL, o que mede a
+distância com erro, e faltam datas de instalação em quase todos.
+
+% =====================================================================
+\section{Conclusão}\label{sec:conclusao}
+
+Este trabalho reproduziu o desenho de \citeasnoun{steindorf2025} com as ovitrampas da GEVACZ e o clima do
+Recife. A reprodução literal, com modelos que preveem o nível do IDO, não superou a persistência no ano de
+teste, pelo mesmo motivo que o artigo observou em Bizkaia: o ano de teste foi mais alto que o de treino. A
+adaptação que prevê a variação em relação à última leitura superou a persistência em 2025 (KNN: 30,3 contra
+32,6 ovos por palheta) e em 2026 (25,0 contra 32,3). A análise exploratória mostrou que o clima do Recife age de
+forma diferente do clima basco: a chuva, e não a temperatura, é o sinal dominante, com 15 a 30 dias de atraso.
+
+Na extensão, a distância às EDLs não melhorou a previsão, e as armadilhas próximas às estações instaladas em
+abril de 2024 passaram a registrar mais ovos. Como a ovitrampa mede postura e não emergência de adultos, esse
+resultado não mostra que as EDLs falham; mostra que a contagem de ovos não é a medida adequada para avaliá-las.
+
+A solução é reprodutível: o pipeline refaz as séries a partir das planilhas, o MLflow guarda sete experimentos
+e o modelo registrado, e o \textit{dashboard} e o servidor MLflow sobem com um comando Docker.
+
+Os próximos passos são: (1) obter da GEVACZ as leituras de 2018 a 2023, que a gerência cita ter, para treinar
+com vários anos e incluir sazonalidade; (2) desenvolver o modelo por armadilha somado para a cidade, que teve o
+menor erro deste estudo; (3) obter as datas de instalação e as coordenadas de todas as EDLs; (4) conferir a
+previsão do segundo semestre de 2026 quando as leituras estiverem disponíveis.
+
+\bibliographystyle{sbc}
+\bibliography{referencias}
+
+\end{document}

@@ -20,3 +20,13 @@ venv/
 .DS_Store
 Thumbs.db
 ~$*
+
+# LaTeX (relatório): só a fonte e o PDF entram no Git
+reports/relatorio/*.aux
+reports/relatorio/*.log
+reports/relatorio/*.bbl
+reports/relatorio/*.blg
+reports/relatorio/*.fdb_latexmk
+reports/relatorio/*.fls
+reports/relatorio/*.out
+reports/relatorio/*.zip

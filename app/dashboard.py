@@ -59,6 +59,12 @@ def carregar():
         "campeao": ler("campeao.csv"),
         "corr": ler("correlacao_defasada.csv"),
         "qualidade": ler("ovt_qualidade.csv"),
+        "edl_faixas": ler("edl_faixas.csv"),
+        "edl_corr": ler("edl_correlacao.csv"),
+        "edl_prev": ler("edl_previsao.csv"),
+        "edl_delta": ler("edl_delta.csv"),
+        "edl_evento": ler("edl_evento.csv", parse_dates=["data"]),
+        "edl_did": ler("edl_did.csv"),
     }
 
 
@@ -68,7 +74,7 @@ camp = D["campeao"].iloc[0] if D["campeao"] is not None else None
 st.sidebar.title("OvoCast Recife")
 st.sidebar.caption("Previsão do IDO de *Aedes aegypti* a partir das ovitrampas da GEVACZ e do clima")
 pagina = st.sidebar.radio("Página", ["Visão geral", "Comparação de modelos", "Previsões", "Clima e defasagens",
-                                     "Distritos", "MLflow"])
+                                     "Distritos", "EDLs", "MLflow"])
 st.sidebar.divider()
 st.sidebar.caption("Dados: GEVACZ/Prefeitura do Recife (ovitrampas 2024–2026), APAC (chuva) e Open-Meteo "
                    "(temperatura e umidade). Método: Steindorf et al. (2025), Parasites & Vectors 18:109.")
@@ -258,6 +264,84 @@ elif pagina == "Distritos":
     st.dataframe(ds.groupby("ds").agg(IDO_medio=("ido", "mean"), IDO_mediano=("ido", "median"), IPO_medio=("ipo", "mean"),
                                       palhetas_por_ciclo=("n_lidas", "mean")).round(2), width="stretch")
 
+# ------------------------------------------------------------------ EDLs
+elif pagina == "EDLs":
+    st.header("Estações disseminadoras de larvicida (EDL)")
+    st.markdown(
+        "A EDL é um pote com piriproxifeno instalado num ponto estratégico: a fêmea que pousa nele leva o larvicida "
+        "para os criadouros vizinhos. As três análises abaixo são no nível da armadilha. **Cuidados:** 164 dos 351 "
+        "pontos com EDL não têm coordenada, as EDLs vão para os locais de maior risco e só uma instalação (DS VI, "
+        "abril de 2024) tem data e coordenada. A ovitrampa mede **postura de ovos**, não emergência de adultos.")
+    if D["edl_faixas"] is None:
+        st.info("Rode `python -m src.edl` para gerar os resultados desta página.")
+    else:
+        st.subheader("1. Armadilhas perto de EDL têm menos ovos que as vizinhas do bairro?")
+        f = D["edl_faixas"]
+        fig = go.Figure(go.Scatter(
+            x=f["faixa"], y=f["razao_media"], mode="markers", marker=dict(color=AZUL, size=12),
+            error_y=dict(type="data", symmetric=False, array=f["ic_sup"] - f["razao_media"],
+                         arrayminus=f["razao_media"] - f["ic_inf"], color=AZUL, thickness=2, width=0),
+            customdata=f[["armadilhas", "ic_inf", "ic_sup"]],
+            hovertemplate="%{x}<br>razão %{y:.2f} (IC %{customdata[1]:.2f}–%{customdata[2]:.2f})"
+                          "<br>%{customdata[0]} armadilhas<extra></extra>"))
+        fig.add_hline(y=1, line_color="#c3c2b7")
+        fig.update_yaxes(title="Ovos ÷ média do bairro no ciclo")
+        st.plotly_chart(layout(fig, "Em todas as faixas de distância a contagem fica perto da média do bairro", 360),
+                        width="stretch")
+        st.dataframe(D["edl_corr"].rename(columns={"recorte": "Recorte", "armadilhas": "Armadilhas",
+                                                   "rho": "ρ de Spearman (distância × razão)", "p_valor": "p-valor"})
+                     .round(3), width="stretch", hide_index=True)
+
+        st.subheader("2. A distância à EDL melhora a previsão?")
+        d = D["edl_delta"].assign(rotulo=lambda x: x["modelo"].map(NOMES) + " · " + x["formulacao"].map(
+            {"nivel": "nível", "variacao": "variação"}))
+        fig = go.Figure(go.Scatter(
+            x=d["delta_mae"], y=d["rotulo"], mode="markers", marker=dict(color=AZUL, size=11),
+            error_x=dict(type="data", symmetric=False, array=d["ic_sup"] - d["delta_mae"],
+                         arrayminus=d["delta_mae"] - d["ic_inf"], color=AZUL, thickness=2, width=0),
+            hovertemplate="%{y}<br>ΔMAE %{x:.2f} ovos<extra></extra>"))
+        fig.add_vline(x=0, line_color="#c3c2b7")
+        fig.update_xaxes(title="ΔMAE no teste de 2025 (com EDL − sem EDL), ovos por palheta", showgrid=True,
+                         gridcolor=GRADE)
+        st.plotly_chart(layout(fig, "Diferença de menos de 1% no erro: a distância não ajuda", 340), width="stretch")
+        p = D["edl_prev"]
+        ref = {"persistencia_armadilha": "Persistência da armadilha", "persistencia_bairro": "Persistência do bairro"}
+        tab = p.assign(Modelo=p["modelo"].map(lambda m: NOMES.get(m, ref.get(m, m))),
+                       Formulação=p["formulacao"].map({"nivel": "nível", "variacao": "variação"}).fillna("—"),
+                       Variáveis=p["conjunto"].map({"sem_edl": "sem EDL", "com_edl": "com EDL"}).fillna("—"))
+        st.dataframe(tab[["Modelo", "Formulação", "Variáveis", "mae_teste", "r2_teste", "mae_teste_cidade"]]
+                     .rename(columns={"mae_teste": "MAE por armadilha", "r2_teste": "R² por armadilha",
+                                      "mae_teste_cidade": "MAE somado para a cidade"}).round(2),
+                     width="stretch", hide_index=True)
+        st.caption("Somadas para a cidade, as previsões por armadilha do Random Forest erram cerca de 28 ovos por "
+                   "palheta, contra 32,5 da persistência no mesmo recorte.")
+
+        st.subheader("3. Antes e depois da instalação (DS VI, abril de 2024)")
+        raio = st.radio("Raio do grupo \"perto\"", [500, 300], format_func=lambda r: f"{r} m", horizontal=True)
+        e = D["edl_evento"][D["edl_evento"]["raio_m"] == raio]
+        fig = go.Figure([
+            go.Scatter(x=pd.concat([e["data"], e["data"][::-1]]), y=pd.concat([e["ic_sup"], e["ic_inf"][::-1]]),
+                       fill="toself", fillcolor="rgba(42,120,214,0.15)", line=dict(width=0), name="IC 95%",
+                       hoverinfo="skip"),
+            go.Scatter(x=e["data"], y=e["diferenca"], name=f"perto (até {raio} m) − longe (> 1 km)",
+                       line=dict(color=AZUL), mode="lines+markers", marker=dict(size=4),
+                       hovertemplate="%{x|%d/%m/%Y}<br>diferença %{y:.2f}<extra></extra>")])
+        fig.add_hline(y=0, line_color="#c3c2b7")
+        fig.add_vline(x=pd.Timestamp("2024-04-09").timestamp() * 1000, line_color=LARANJA, line_dash="dash",
+                      annotation_text="instalação", annotation_position="top right")
+        fig.update_yaxes(title="Diferença em log(1 + ovos), centrada no pré")
+        st.plotly_chart(layout(fig, "Depois da instalação, as armadilhas perto passaram a ter mais ovos", 380),
+                        width="stretch")
+        did = D["edl_did"][D["edl_did"]["raio_m"] == raio]
+        st.dataframe(did.assign(**{"Variação (%)": did["efeito_pct"].map(lambda v: fmt(v, 0)),
+                                   "IC 95%": [f"{fmt(a, 0)} a {fmt(b, 0)}" for a, b in
+                                              zip(did["efeito_pct_inf"], did["efeito_pct_sup"])]})
+                     [["janela", "ciclos", "Variação (%)", "IC 95%"]].rename(columns={"janela": "Janela",
+                                                                                     "ciclos": "Ciclos"}),
+                     width="stretch", hide_index=True)
+        st.caption("Placebo: a mesma comparação (ciclos 8–13 contra 1–6) em 2025 e 2026, sem instalação nova. "
+                   "Como o placebo dá negativo, o salto de 2024 não é um padrão sazonal que se repete todo ano.")
+
 # ------------------------------------------------------------------ mlflow
 elif pagina == "MLflow":
     st.header("Experimentos no MLflow")
@@ -270,7 +354,9 @@ elif pagina == "MLflow":
         exps = [e for e in cli.search_experiments() if e.name != "Default"]
         exp = st.selectbox("Experimento", exps, format_func=lambda e: e.name)
         runs = mlflow.search_runs(experiment_ids=[exp.experiment_id])
-        cols = [c for c in runs.columns if c.startswith(("tags.modelo", "tags.conjunto", "tags.nivel", "metrics.mae", "metrics.r2"))]
+        cols = [c for c in runs.columns if c.startswith(("tags.modelo", "tags.conjunto", "tags.nivel", "tags.formulacao",
+                                                          "tags.analise", "metrics.mae", "metrics.r2", "metrics.rho",
+                                                          "metrics.efeito_pct"))]
         st.dataframe(runs[["run_id", "tags.mlflow.runName"] + cols].rename(columns=lambda c: c.split(".", 1)[-1]),
                      width="stretch", hide_index=True)
         versoes = cli.search_model_versions("name='ovocast-ido'")

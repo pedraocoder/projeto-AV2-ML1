@@ -1,6 +1,6 @@
 # Uso:
 #   docker compose up --build              -> MLflow (localhost:5000) e dashboard (localhost:8501)
-#   docker compose run --rm treino         -> refaz pipeline, treino e previsão, registrando no MLflow
+#   docker compose run --rm treino         -> refaz pipeline, treino, previsão e EDLs, registrando no MLflow
 services:
   mlflow:
     build: .
@@ -41,7 +41,7 @@ services:
     build: .
     image: ovocast-recife
     profiles: ["treino"]
-    command: sh -c "python -m src.pipeline && python -m src.treino && python -m src.previsao"
+    command: sh -c "python -m src.pipeline && python -m src.treino && python -m src.previsao && python -m src.edl"
     environment:
       MLFLOW_TRACKING_URI: http://mlflow:5000
       GEVACZ_DIR: /app/data/raw/gevacz
