@@ -56,6 +56,7 @@ src/
   treino.py        holdout 2024→2025, busca de hiperparâmetros e leave-one-DS-out, tudo no MLflow
   previsao.py      retreino em 2024–2025 e previsão de 2026
   edl.py           extensão das EDLs no nível da armadilha (corte, previsão, antes e depois)
+  comparacao.py    teste de Diebold-Mariano: modelos contra a persistência
   estilo.py        estilo único dos gráficos
 app/dashboard.py   dashboard em Streamlit
 mlruns/            banco e artefatos do MLflow (versionados, para abrir sem retreinar)
@@ -96,6 +97,7 @@ mlflow server --backend-store-uri sqlite:///mlruns/mlflow.db --artifacts-destina
 python -m src.treino               # em outro terminal
 python -m src.previsao
 python -m src.edl                  # precisa de data/interim (gerado a partir das planilhas da GEVACZ)
+python -m src.comparacao           # teste de Diebold-Mariano a partir das previsões salvas
 streamlit run app/dashboard.py
 
 pip install -r requirements-notebooks.txt
@@ -152,6 +154,8 @@ Cada execução registra hiperparâmetros, variáveis, métricas de treino, vali
 | Clima + IDO anterior, prevendo a variação | **KNN** | **30,3** |
 
 Prevendo a quinzena seguinte em 2026 (12 ciclos observados), o campeão erra 25,0 contra 32,3 da persistência.
+Com tão poucos ciclos de teste, esses ganhos ainda não são estatisticamente significativos: o teste de
+Diebold-Mariano (`python -m src.comparacao`) dá p = 0,57 em 2025 e p = 0,09 em 2026.
 Os detalhes e a comparação com o artigo estão em `notebooks/02_modelagem.ipynb`.
 
 ## Extensão: estações disseminadoras de larvicida (EDL)
@@ -164,7 +168,7 @@ criadouros vizinhos. Só 187 dos 351 pontos com EDL têm coordenada, e só uma i
 |---|---|
 | Armadilhas perto de EDL têm menos ovos que as vizinhas do bairro? | Não: em todas as faixas de distância a contagem fica perto da média do bairro (ρ = −0,02) |
 | A distância à EDL melhora a previsão? | Não: o MAE por armadilha muda entre −0,6 e +1,0 ovo (menos de 1%) |
-| A contagem caiu depois da instalação de abril de 2024? | Não: as armadilhas a até 500 m passaram a ter 46% mais ovos nos 6 ciclos seguintes que as a mais de 1 km; o placebo em 2025 e 2026 dá negativo |
+| A contagem caiu depois da instalação de abril de 2024? | Não: as armadilhas a até 500 m passaram a ter 46% mais ovos nos 6 ciclos seguintes que as a mais de 1 km. O placebo em 2025 e 2026, que deveria dar zero, deu negativo e significativo: a diferença entre os grupos oscila mesmo sem instalação nova, então o aumento é indício, não efeito medido |
 
 A ovitrampa mede postura de ovos, não emergência de adultos, e a própria EDL atrai a fêmea grávida; por isso o
 aumento não mostra que as EDLs falham. Achado lateral: as previsões por armadilha do Random Forest, somadas para a

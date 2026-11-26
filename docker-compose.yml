@@ -41,7 +41,7 @@ services:
     build: .
     image: ovocast-recife
     profiles: ["treino"]
-    command: sh -c "python -m src.pipeline && python -m src.treino && python -m src.previsao && python -m src.edl"
+    command: sh -c "python -m src.pipeline && python -m src.treino && python -m src.previsao && python -m src.edl && python -m src.comparacao"
     environment:
       MLFLOW_TRACKING_URI: http://mlflow:5000
       GEVACZ_DIR: /app/data/raw/gevacz

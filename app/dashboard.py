@@ -57,6 +57,7 @@ def carregar():
         "lodo": ler("resultados_lodo.csv"),
         "p26": ler("previsao_2026.csv", parse_dates=["data"]),
         "campeao": ler("campeao.csv"),
+        "dm": ler("diebold_mariano.csv"),
         "corr": ler("correlacao_defasada.csv"),
         "qualidade": ler("ovt_qualidade.csv"),
         "edl_faixas": ler("edl_faixas.csv"),
@@ -156,6 +157,20 @@ elif pagina == "Comparação de modelos":
                               "r2_teste": "R² teste", "vies_teste": "Viés teste", "mae_teste_cidade": "MAE teste (cidade)"})
     st.dataframe(tab.sort_values("MAE teste").style.format(precision=2), width="stretch", hide_index=True)
     st.caption("Viés negativo = o modelo previu abaixo do observado. 2025 teve IDO médio de 224 contra 195 em 2024.")
+
+    if nivel == "cidade" and D["dm"] is not None:
+        st.subheader("A diferença para a persistência é real ou acaso?")
+        dm = D["dm"][D["dm"]["perda"] == "abs"].copy()
+        dm["Teste"] = dm["teste"].map({"holdout 2025": "2025 (24 ciclos)", "2026 um passo": "2026 (12 ciclos)"})
+        dm["Modelo"] = dm["modelo"].map(NOMES)
+        dm["Variáveis"] = dm["conjunto"].map(CONJ)
+        dm = dm.rename(columns={"mae_modelo": "MAE modelo", "mae_persistencia": "MAE persistência",
+                                "estatistica": "Estatística DM", "p_valor": "p-valor"})
+        st.dataframe(dm[["Teste", "Modelo", "Variáveis", "MAE modelo", "MAE persistência", "Estatística DM", "p-valor"]]
+                     .style.format(precision=2), width="stretch", hide_index=True)
+        st.caption("Teste de Diebold-Mariano com a correção de Harvey, Leybourne e Newbold, perda = erro absoluto. "
+                   "Estatística negativa = o modelo errou menos que a persistência. Nenhum p-valor fica abaixo de "
+                   "0,05: com 24 ou 12 ciclos de teste, os modelos ainda não se distinguem da persistência com segurança.")
 
     if nivel == "painel" and D["lodo"] is not None:
         st.subheader("Leave-one-DS-out: o modelo funciona num distrito que nunca viu?")
@@ -340,7 +355,9 @@ elif pagina == "EDLs":
                                                                                      "ciclos": "Ciclos"}),
                      width="stretch", hide_index=True)
         st.caption("Placebo: a mesma comparação (ciclos 8–13 contra 1–6) em 2025 e 2026, sem instalação nova. "
-                   "Como o placebo dá negativo, o salto de 2024 não é um padrão sazonal que se repete todo ano.")
+                   "Deveria dar perto de zero e deu negativo: o salto de 2024 vai contra o padrão dos outros anos, "
+                   "mas a diferença entre os grupos também oscila 25–30% sem instalação nova. Por isso o aumento "
+                   "é um indício, não um efeito medido.")
 
 # ------------------------------------------------------------------ mlflow
 elif pagina == "MLflow":

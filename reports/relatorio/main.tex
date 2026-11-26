@@ -32,29 +32,25 @@ de \textit{Aedes aegypti} com clima defasado e aprendizado de máquina}
 \maketitle
 
 \begin{abstract}
-This work reproduces Steindorf et al.\ (2025), who forecast \textit{Aedes} egg counts in the Basque Country
-from lagged weather, using 138 thousand ovitrap readings collected by Recife's vector surveillance service
-(GEVACZ) from 2024 to mid-2026. Readings were aggregated into the 15-day collection cycle, joined to rainfall
-(APAC) and temperature and humidity (Open-Meteo), and modelled with KNN, decision trees, random forests,
-AdaBoost, XGBoost and SARIMAX, trained on 2024 and tested on the full year 2025. Models that predict the
-level of the egg density index never beat persistence, because 2025 was higher than any value seen in
-training. Predicting the change from the last reading did: KNN reached a mean absolute error of 30.3 eggs
-per trap against 32.6 for persistence, and 25.0 against 32.3 on the first half of 2026. Distance to larvicide
-dissemination stations did not improve forecasts, and traps near stations installed in April 2024 recorded
-more eggs afterwards, not fewer.
+This work reproduces Steindorf et al.\ (2025), who forecast \textit{Aedes} egg counts from lagged weather,
+with 138 thousand ovitrap readings from Recife (2024 to mid-2026), aggregated into 15-day cycles and joined
+to rainfall, temperature and humidity. KNN, decision trees, random forests, AdaBoost, XGBoost and SARIMAX
+were trained on 2024 and tested on 2025. Models of the egg density level never beat persistence, because
+2025 was higher than any training value. Predicting the change from the last reading gave the lowest errors
+(30.3 against 32.6 eggs per trap in 2025, 25.0 against 32.3 in 2026), but neither gain is statistically
+significant (Diebold--Mariano $p = 0.57$ and $0.09$). Distance to larvicide dissemination stations did not
+improve forecasts.
 \end{abstract}
 
 \begin{resumo}
-Este trabalho reproduz Steindorf et al.\ (2025), que previram a contagem de ovos de \textit{Aedes} no País
-Basco a partir do clima defasado, com 138 mil leituras de ovitrampas da Gerência de Vigilância Ambiental e
-Controle de Zoonoses do Recife (GEVACZ) entre 2024 e meados de 2026. As leituras foram agregadas no ciclo de
-15 dias, unidas à chuva (APAC) e à temperatura e umidade (Open-Meteo) e modeladas com KNN, árvore de decisão,
-Random Forest, AdaBoost, XGBoost e SARIMAX, com treino em 2024 e teste no ano de 2025 inteiro. Os modelos que
-preveem o nível do índice de densidade de ovos nunca superam a persistência, porque 2025 ficou acima de
-tudo o que o treino mostrou. Prever a variação em relação à última leitura resolveu: o KNN errou 30,3 ovos
-por palheta contra 32,6 da persistência, e 25,0 contra 32,3 no primeiro semestre de 2026. A distância às
-estações disseminadoras de larvicida não melhorou a previsão, e as armadilhas perto das estações
-instaladas em abril de 2024 passaram a registrar mais ovos, não menos.
+Este trabalho reproduz Steindorf et al.\ (2025), que previram ovos de \textit{Aedes} pelo clima defasado,
+com 138 mil leituras de ovitrampas do Recife (2024 a meados de 2026), agregadas em ciclos de 15 dias e unidas
+a chuva, temperatura e umidade. KNN, árvore de decisão, Random Forest, AdaBoost, XGBoost
+e SARIMAX foram treinados em 2024 e testados em 2025. Os modelos do nível do índice de ovos não superam a
+persistência, porque 2025 ficou acima de todo o treino. Prever a variação em relação à última leitura deu os
+menores erros (30,3 contra 32,6 ovos por palheta em 2025; 25,0 contra 32,3 em 2026), mas sem significância
+estatística (Diebold-Mariano, $p = 0{,}57$ e $0{,}09$). A distância às estações disseminadoras de larvicida
+não melhorou a previsão.
 \end{resumo}
 
 % =====================================================================
@@ -336,6 +332,12 @@ As métricas são o erro absoluto médio (MAE, principal, em ovos por palheta), 
 médio (RMSE), o $R^2$ e o viés médio (previsto menos observado). O MAE foi escolhido como principal por ser
 na unidade do índice e menos sensível a um único ciclo atípico.
 
+Para saber se a diferença de erro entre um modelo e a persistência é maior do que o acaso de 24 ciclos
+explicaria, as previsões foram comparadas pelo teste de Diebold-Mariano \cite{diebold1995}, com a correção
+para amostras pequenas de \citeasnoun{harvey1997} e distribuição $t$ com $n - 1$ graus de liberdade. O teste
+usa a diferença entre as perdas dos dois métodos ciclo a ciclo, com erro absoluto e com erro quadrático, e
+tem como hipótese nula que os dois erram igual.
+
 Para 2026 há dois modos. No modo \textbf{um passo}, cada ciclo é previsto com o IDO observado do ciclo
 anterior, como seria o uso operacional. No modo \textbf{recursivo}, o modelo não vê nenhuma palheta de 2026 e
 usa a própria previsão como IDO$_{t-1}$ do ciclo seguinte, como no artigo. Como o clima disponível termina em
@@ -455,7 +457,11 @@ errou em média 32,6 ovos por palheta. Nenhum modelo que prevê o nível do IDO 
 37,2 (SARIMAX só com clima) e 42,9 (SARIMAX com IDO), todos com viés de $-25$ a $-35$ ovos, ou seja,
 subestimando 2025.
 Acrescentar o IDO do ciclo anterior não ajudou na formulação de nível. Na formulação de variação, o viés caiu
-para $-9$ a $-16$ e três modelos passaram a persistência: KNN (30,3), AdaBoost (30,4) e Random Forest (31,6).
+para $-9$ a $-16$ e três modelos ficaram abaixo da persistência: KNN (30,3), AdaBoost (30,4) e Random Forest
+(31,6). Com 24 ciclos, porém, nenhuma dessas diferenças é estatisticamente distinguível: no teste de
+Diebold-Mariano com erro absoluto, o KNN teve $p = 0{,}57$, o AdaBoost $p = 0{,}67$ e o Random Forest
+$p = 0{,}80$. Na outra ponta, nem os modelos de nível são significativamente piores que a persistência ($p$
+entre 0,12 e 0,50). O teste de 2025 separa as formulações pelo viés, mas não ordena os modelos com segurança.
 
 \begin{table}[htb]
 \centering
@@ -535,7 +541,8 @@ formulação de variação, esse erro cai para cerca de 70.
 Retreinados com 2024 e 2025, os modelos da formulação de variação foram conferidos nos 12 ciclos observados
 de 2026 (Tabela~\ref{tab:2026} e Figura~\ref{fig:2026}). No modo um passo, o KNN errou 25,0 ovos por palheta,
 contra 32,3 da persistência: o ganho sobre a referência subiu de 7\% (teste de 2025) para 23\%, porque o
-treino agora inclui um ano alto. No modo recursivo, o erro de um ciclo contamina os seguintes; o AdaBoost foi o
+treino agora inclui um ano alto. Com 12 ciclos, essa diferença fica na fronteira da significância
+(Diebold-Mariano, $p = 0{,}09$ com erro absoluto e $p = 0{,}06$ com erro quadrático). No modo recursivo, o erro de um ciclo contamina os seguintes; o AdaBoost foi o
 mais estável (24,7, viés de $-2{,}6$) e o XGBoost derivou para cima (42,6). Para o segundo semestre, ainda
 sem palhetas para conferir, a previsão recursiva indica queda até cerca de 170 ovos por palheta entre
 novembro e dezembro, o vale dos anos anteriores.
@@ -604,7 +611,12 @@ diferença nos seis ciclos anteriores foi praticamente zero (Figura~\ref{fig:eve
 o grupo perto passou a registrar \emph{mais} ovos que o grupo longe (Tabela~\ref{tab:did}): 46\% a mais nos
 seis ciclos seguintes, com o efeito diminuindo e perdendo significância em 2025 e 2026. Com raio de 300~m, o
 aumento foi maior e persistente. O placebo, a mesma comparação em abril de 2025 e de 2026, deu diferença
-negativa: o salto de 2024 não é um padrão sazonal que se repete todo ano.
+negativa e, com raio de 500~m, significativa ($-25\%$ e $-31\%$). Um placebo válido deveria dar perto de zero,
+e esse resultado tem duas leituras. A favorável é que o salto de 2024 vai contra o padrão dos outros anos, em
+que o grupo perto cai em relação ao longe nessa época, então não é um efeito sazonal. A desfavorável é que a
+diferença entre os dois grupos oscila 25\% a 30\% de um semestre para o outro mesmo sem intervenção, de modo
+que os intervalos da Tabela~\ref{tab:did} subestimam a incerteza: o aumento de 2024 é um indício, não um
+efeito medido.
 
 \begin{figure}[htb]
 \centering
@@ -666,11 +678,13 @@ Forest, AdaBoost, XGBoost e KNN não extrapolam: a previsão nunca passa do maio
 todos os modelos de nível subestimaram 2025 juntos, e as métricas ficaram parecidas entre eles. O artigo
 descreve a mesma situação em Bizkaia. Prever a variação contorna o problema, porque o nível vem da última
 leitura e o modelo só aprende quanto ela muda. O viés caiu de cerca de $-30$ para cerca de $-12$, e essa foi a
-única formulação que superou a persistência.
+única formulação que ficou abaixo da persistência.
 
 \textbf{O tamanho do ganho.} O ganho do campeão sobre a persistência em 2025 foi de 2,3 ovos por palheta (7\%),
-medido em 24 ciclos; entre os três melhores modelos de variação a diferença é menor que isso e deve ser lida
-como empate. Em 2026, com um ano a mais de treino, o ganho subiu para 23\%. O campeão acerta melhor as quedas
+medido em 24 ciclos, e o teste de Diebold-Mariano não o distingue do acaso ($p = 0{,}57$); entre os três
+melhores modelos de variação a diferença é ainda menor e deve ser lida como empate. Em 2026, com um ano a mais
+de treino, o ganho subiu para 23\% e chegou perto da significância ($p = 0{,}09$). A leitura honesta é que a
+formulação de variação é promissora, mas a confirmação exige mais ciclos de teste. O campeão acerta melhor as quedas
 que as subidas, o que limita o uso como alerta de pico. O resultado mais robusto do trabalho é qualitativo:
 no Recife, a última leitura carrega a maior parte da informação, e o clima ajuda a corrigir a direção da
 mudança.
@@ -690,7 +704,8 @@ compatível com o ciclo de vida do mosquito e mais longa que a de uma semana enc
 \textbf{EDLs.} A extensão não encontrou redução de ovos perto das EDLs, e a única instalação com data e
 coordenada foi seguida de aumento. Três razões limitam qualquer leitura causal. Primeiro, as EDLs vão para
 pontos estratégicos de maior risco, então a comparação entre armadilhas perto e longe é confundida pela escolha
-do local. Segundo, a evidência antes e depois vem de quatro pontos num só distrito. Terceiro, e mais
+do local. Segundo, a evidência antes e depois vem de quatro pontos num só distrito, e o placebo mostrou que a
+diferença entre os grupos oscila mesmo sem instalação nova. Terceiro, e mais
 importante, a ovitrampa mede postura de ovos, não emergência de adultos. O piriproxifeno age sobre a
 metamorfose das larvas \cite{devine2009,abadfranch2015}, e a própria EDL é um recipiente atrativo para a fêmea
 grávida. Um aumento local de postura logo depois da instalação é compatível com a estação atraindo fêmeas
@@ -710,12 +725,14 @@ distância com erro, e faltam datas de instalação em quase todos.
 Este trabalho reproduziu o desenho de \citeasnoun{steindorf2025} com as ovitrampas da GEVACZ e o clima do
 Recife. A reprodução literal, com modelos que preveem o nível do IDO, não superou a persistência no ano de
 teste, pelo mesmo motivo que o artigo observou em Bizkaia: o ano de teste foi mais alto que o de treino. A
-adaptação que prevê a variação em relação à última leitura superou a persistência em 2025 (KNN: 30,3 contra
-32,6 ovos por palheta) e em 2026 (25,0 contra 32,3). A análise exploratória mostrou que o clima do Recife age de
+adaptação que prevê a variação em relação à última leitura errou menos que a persistência em 2025 (KNN: 30,3
+contra 32,6 ovos por palheta) e em 2026 (25,0 contra 32,3), com ganhos que o teste de Diebold-Mariano ainda
+não distingue do acaso ($p = 0{,}57$ e $0{,}09$); mais ciclos de teste são necessários para confirmá-los. A análise exploratória mostrou que o clima do Recife age de
 forma diferente do clima basco: a chuva, e não a temperatura, é o sinal dominante, com 15 a 30 dias de atraso.
 
 Na extensão, a distância às EDLs não melhorou a previsão, e as armadilhas próximas às estações instaladas em
-abril de 2024 passaram a registrar mais ovos. Como a ovitrampa mede postura e não emergência de adultos, esse
+abril de 2024 passaram a registrar mais ovos, embora o placebo mostre que essa comparação oscila mesmo sem
+instalação nova. Como a ovitrampa mede postura e não emergência de adultos, esse
 resultado não mostra que as EDLs falham; mostra que a contagem de ovos não é a medida adequada para avaliá-las.
 
 A solução é reprodutível: o pipeline refaz as séries a partir das planilhas, o MLflow guarda sete experimentos
