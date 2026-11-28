@@ -6,7 +6,7 @@ O projeto reproduz o método de Steindorf et al. (2025) com os dados do Recife.
 - **Disciplina:** Machine Learning I (2026.2)
 - **Instituição:** CESAR School
 - **Integrantes:**
-  - Pedro Soares Pereira ([@pedraocoder](https://github.com/pedraocoder))
+  - Pedro Soares ([@pedraocoder](https://github.com/pedraocoder))
   - Thiago Alves ([@thiago1187](https://github.com/thiago1187))
   - Alana Cavalcanti ([@accc-wq](https://github.com/accc-wq))
   - Vitor Argay ([@Vla19](https://github.com/Vla19))
