@@ -8,6 +8,8 @@ O projeto reproduz o método de Steindorf et al. (2025) com os dados do Recife.
 - **Integrantes:**
   - Pedro Soares Pereira ([@pedraocoder](https://github.com/pedraocoder))
   - Thiago Alves ([@thiago1187](https://github.com/thiago1187))
+  - Alana Cavalcanti ([@accc-wq](https://github.com/accc-wq))
+  - Vitor Argay ([@Vla19](https://github.com/Vla19))
 - **Google Sites:** _(link a incluir, se a disciplina pedir)_
 - **Relatório:** `reports/relatorio/main.pdf` (formato SBC; fonte LaTeX na mesma pasta)
 
