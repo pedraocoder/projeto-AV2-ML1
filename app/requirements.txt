@@ -1,0 +1,6 @@
+# Dependências só do painel, para o Streamlit Community Cloud (instala rápido, sem MLflow/XGBoost).
+# O ambiente completo (treino, MLflow, notebooks) continua no requirements.txt da raiz e no Docker.
+streamlit==1.67.0
+pandas==3.0.5
+numpy==2.5.3
+plotly==7.1.0

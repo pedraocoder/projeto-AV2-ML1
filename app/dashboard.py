@@ -82,6 +82,45 @@ st.sidebar.caption("Dados: GEVACZ/Prefeitura do Recife (ovitrampas 2024–2026),
 
 
 # ------------------------------------------------------------------ visão geral
+# ------------------------------------------------------------------ MLflow (servidor ou registro versionado)
+def _servidor_mlflow(uri: str) -> bool:
+    """Responde em até 2 s? Fora do Docker (ex.: Streamlit Community Cloud) não há servidor."""
+    if not uri.startswith("http"):
+        return False
+    import urllib.request
+    try:
+        with urllib.request.urlopen(uri.rstrip("/") + "/health", timeout=2) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+@st.cache_data
+def _registro_versionado(caminho: str):
+    """Lê o mlruns/mlflow.db versionado no repositório, sem precisar do MLflow instalado."""
+    import sqlite3
+    with sqlite3.connect(f"file:{caminho}?mode=ro", uri=True) as con:
+        exps = pd.read_sql("select experiment_id, name from experiments "
+                           "where lifecycle_stage = 'active' and name <> 'Default' order by experiment_id", con)
+        runs = pd.read_sql("select run_uuid as run_id, name as runName, experiment_id from runs "
+                           "where lifecycle_stage = 'active'", con)
+        tags = pd.read_sql("select run_uuid as run_id, key, value from tags "
+                           "where key in ('modelo','conjunto','nivel','formulacao','analise')", con)
+        mets = pd.read_sql("select run_uuid as run_id, key, value from latest_metrics", con)
+        versoes = pd.read_sql("select v.version as \"versão\", coalesce(group_concat(a.alias, ', '), '') as aliases, "
+                              "v.description as \"descrição\", v.run_id as run from model_versions v "
+                              "left join registered_model_aliases a on a.name = v.name and a.version = v.version "
+                              "where v.name = 'ovocast-ido' group by v.version order by v.version", con)
+    mets = mets[mets["key"].str.startswith(("mae", "r2", "rho", "efeito_pct"))]
+    largo = runs
+    for tabela in (tags, mets):
+        if len(tabela):
+            largo = largo.merge(tabela.pivot_table(index="run_id", columns="key", values="value", aggfunc="first"),
+                                left_on="run_id", right_index=True, how="left")
+    return exps, largo, versoes
+
+
+
 if pagina == "Visão geral":
     st.header("Infestação por *Aedes aegypti* no Recife")
     c = D["cidade"]
@@ -362,24 +401,41 @@ elif pagina == "EDLs":
 # ------------------------------------------------------------------ mlflow
 elif pagina == "MLflow":
     st.header("Experimentos no MLflow")
-    url_ui = os.environ.get("MLFLOW_UI_URL", "http://localhost:5000")
-    st.markdown(f"Interface completa do MLflow: [{url_ui}]({url_ui})")
-    try:
-        import mlflow
-        mlflow.set_tracking_uri(os.environ.get("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000"))
-        cli = mlflow.MlflowClient()
-        exps = [e for e in cli.search_experiments() if e.name != "Default"]
-        exp = st.selectbox("Experimento", exps, format_func=lambda e: e.name)
-        runs = mlflow.search_runs(experiment_ids=[exp.experiment_id])
-        cols = [c for c in runs.columns if c.startswith(("tags.modelo", "tags.conjunto", "tags.nivel", "tags.formulacao",
-                                                          "tags.analise", "metrics.mae", "metrics.r2", "metrics.rho",
-                                                          "metrics.efeito_pct"))]
-        st.dataframe(runs[["run_id", "tags.mlflow.runName"] + cols].rename(columns=lambda c: c.split(".", 1)[-1]),
-                     width="stretch", hide_index=True)
-        versoes = cli.search_model_versions("name='ovocast-ido'")
-        if versoes:
+    uri = os.environ.get("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+    db = config.RAIZ / "mlruns" / "mlflow.db"
+    if _servidor_mlflow(uri):
+        url_ui = os.environ.get("MLFLOW_UI_URL", "http://localhost:5000")
+        st.markdown(f"Interface completa do MLflow: [{url_ui}]({url_ui})")
+        try:
+            import mlflow
+            mlflow.set_tracking_uri(uri)
+            cli = mlflow.MlflowClient()
+            exps = [e for e in cli.search_experiments() if e.name != "Default"]
+            exp = st.selectbox("Experimento", exps, format_func=lambda e: e.name)
+            runs = mlflow.search_runs(experiment_ids=[exp.experiment_id])
+            cols = [c for c in runs.columns if c.startswith(("tags.modelo", "tags.conjunto", "tags.nivel", "tags.formulacao",
+                                                              "tags.analise", "metrics.mae", "metrics.r2", "metrics.rho",
+                                                              "metrics.efeito_pct"))]
+            st.dataframe(runs[["run_id", "tags.mlflow.runName"] + cols].rename(columns=lambda c: c.split(".", 1)[-1]),
+                         width="stretch", hide_index=True)
+            versoes = cli.search_model_versions("name='ovocast-ido'")
+            if versoes:
+                st.subheader("Modelo registrado: ovocast-ido")
+                st.dataframe(pd.DataFrame([{"versão": v.version, "aliases": ", ".join(v.aliases), "descrição": v.description,
+                                            "run": v.run_id} for v in versoes]), width="stretch", hide_index=True)
+        except Exception as erro:  # o dashboard continua útil sem o servidor
+            st.info(f"Servidor do MLflow indisponível ({type(erro).__name__}). Rode `docker compose up` para ativá-lo.")
+    elif db.exists():
+        st.caption("Servidor do MLflow fora do ar, então esta página lê o registro versionado no repositório "
+                   "(mlruns/mlflow.db). Para a interface completa do MLflow, rode `docker compose up` e abra "
+                   "http://localhost:5000.")
+        exps, largo, versoes = _registro_versionado(str(db))
+        nome = st.selectbox("Experimento", exps["name"].tolist())
+        eid = exps.loc[exps["name"] == nome, "experiment_id"].iloc[0]
+        tabela = largo[largo["experiment_id"] == eid].drop(columns="experiment_id").dropna(axis=1, how="all")
+        st.dataframe(tabela, width="stretch", hide_index=True)
+        if len(versoes):
             st.subheader("Modelo registrado: ovocast-ido")
-            st.dataframe(pd.DataFrame([{"versão": v.version, "aliases": ", ".join(v.aliases), "descrição": v.description,
-                                        "run": v.run_id} for v in versoes]), width="stretch", hide_index=True)
-    except Exception as erro:  # o dashboard continua útil sem o servidor
-        st.info(f"Servidor do MLflow indisponível ({type(erro).__name__}). Rode `docker compose up` para ativá-lo.")
+            st.dataframe(versoes, width="stretch", hide_index=True)
+    else:
+        st.info("Servidor do MLflow indisponível. Rode `docker compose up` para ativá-lo.")
