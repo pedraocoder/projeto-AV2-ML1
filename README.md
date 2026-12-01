@@ -11,6 +11,7 @@ O projeto reproduz o método de Steindorf et al. (2025) com os dados do Recife.
   - Alana Cavalcanti ([@accc-wq](https://github.com/accc-wq))
   - Vitor Argay ([@Vla19](https://github.com/Vla19))
 - **Relatório:** `reports/relatorio/main.pdf` (formato SBC; fonte LaTeX na mesma pasta)
+- **Site do projeto:** https://sites.google.com/cesar.school/ovocastrecife/home (Google Sites, integra o processo de Projeto 2 / MIRAVEC)
 - **Painel online:** https://ovocast-recife.streamlit.app (Streamlit Community Cloud; a página MLflow mostra o registro versionado, e a interface completa do MLflow roda no Docker)
 
 ## O problema
